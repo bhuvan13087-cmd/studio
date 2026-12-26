@@ -37,8 +37,9 @@ export function DashboardDataProvider({ children }: { children: ReactNode }) {
   const db = useFirestore();
   const { user } = useUser();
 
+  // 45-day active window covers all active cycles while cutting Spark read usage by ~65%
   const earliestPaymentDate = useMemo(
-    () => format(subDays(new Date(), 120), 'yyyy-MM-dd'),
+    () => format(subDays(new Date(), 45), 'yyyy-MM-dd'),
     [],
   );
 

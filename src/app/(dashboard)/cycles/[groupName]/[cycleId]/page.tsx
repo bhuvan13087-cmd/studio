@@ -9,7 +9,7 @@ import { Input } from "@/components/ui/input"
 import { Badge } from "@/components/ui/badge"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { useFirestore, useCollection, useMemoFirebase, useDashboardData } from "@/firebase"
-import { collection, query, orderBy, where } from "firebase/firestore"
+import { collection, query, where } from "firebase/firestore"
 import { useRouter } from "next/navigation"
 import { format, parseISO, startOfDay, isValid, eachDayOfInterval, isAfter, max } from "date-fns"
 import { cn } from "@/lib/utils"
@@ -67,14 +67,14 @@ export default function CycleDetailsPage({ params }: { params: Promise<{ groupNa
     )
   }, [cyclesData, groupName, cycleId])
 
-  // Only query Firestore if viewing a historical cycle older than the shared 120-day window
+  // Only query Firestore if viewing a historical cycle older than the shared 45-day window
   const needsHistoricalPayments = !!(selectedCycle?.startDate && selectedCycle.startDate < sharedEarliestDate)
 
   const historicalPaymentsQuery = useMemoFirebase(() => (
-    needsHistoricalPayments && selectedCycle?.startDate
-      ? query(collection(db, 'payments'), where('paymentDate', '>=', selectedCycle.startDate), orderBy('paymentDate', 'desc'))
+    needsHistoricalPayments && selectedCycle?.id
+      ? query(collection(db, 'payments'), where('cycleId', '==', selectedCycle.id))
       : null
-  ), [db, needsHistoricalPayments, selectedCycle?.startDate])
+  ), [db, needsHistoricalPayments, selectedCycle?.id])
   const { data: historicalPayments, isLoading: historicalPaymentsLoading } = useCollection(historicalPaymentsQuery)
 
   const paymentsData = needsHistoricalPayments ? historicalPayments : sharedPayments

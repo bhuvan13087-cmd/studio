@@ -97,6 +97,7 @@ export default function PaymentsPage() {
     payments,
     members,
     chitRounds: rounds,
+    cycles: allCyclesList,
     activeCycles: allCycles,
     isPaymentsLoading,
     isMembersLoading,
@@ -145,13 +146,22 @@ export default function PaymentsPage() {
       const oldMember = members.find(m => m.id === paymentToCorrect.memberId);
       const oldAmount = getPaymentAmount(paymentToCorrect);
       
+      const hasCycleDoc = Boolean(
+        paymentToCorrect.cycleId && allCyclesList.some(c => c.id === paymentToCorrect.cycleId)
+      );
+
       if (correctionData.type === 'wrong-amount') {
         const newAmount = Number(correctionData.amount);
+        const diff = newAmount - oldAmount;
         batch.update(originalPaymentRef, { amountPaid: newAmount });
         if (oldMember) {
-          const diff = newAmount - oldAmount;
           batch.update(doc(db, 'members', oldMember.id), { 
             totalPaid: increment(diff)
+          });
+        }
+        if (hasCycleDoc) {
+          batch.update(doc(db, 'cycles', paymentToCorrect.cycleId), {
+            totalCollection: increment(diff)
           });
         }
         await createAuditLog(db, user, `Correction (Wrong Amount): Updated ${paymentToCorrect.memberName} payment from ₹${oldAmount} to ₹${newAmount}`);
@@ -194,6 +204,12 @@ export default function PaymentsPage() {
             totalPaid: increment(-oldAmount)
           });
         }
+        if (hasCycleDoc) {
+          batch.update(doc(db, 'cycles', paymentToCorrect.cycleId), {
+            totalCollection: increment(-oldAmount),
+            paymentCount: increment(-1)
+          });
+        }
         await createAuditLog(db, user, `Correction (Duplicate): Deleted ₹${oldAmount} entry for ${paymentToCorrect.memberName}`);
       }
 
@@ -223,6 +239,12 @@ export default function PaymentsPage() {
         const memberRef = doc(db, 'members', member.id);
         batch.update(memberRef, {
           totalPaid: increment(-getPaymentAmount(paymentToDelete))
+        });
+      }
+      if (paymentToDelete.cycleId && allCyclesList.some(c => c.id === paymentToDelete.cycleId)) {
+        batch.update(doc(db, 'cycles', paymentToDelete.cycleId), {
+          totalCollection: increment(-getPaymentAmount(paymentToDelete)),
+          paymentCount: increment(-1)
         });
       }
       batch.delete(doc(db, 'payments', paymentToDelete.id));

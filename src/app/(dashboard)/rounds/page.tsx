@@ -75,6 +75,7 @@ import {
   groupsMatch,
   getSortedGroupCycles,
   computeGroupCycleCollection,
+  normalizeGroupName,
 } from "@/lib/chit-engine"
 
 const INITIAL_CHIT_STATE = { 
@@ -106,10 +107,11 @@ const getInitials = (name: string) => {
 };
 
 
-function GroupCycleControl({ group, latestCycle, activeCycle }: { group: any, latestCycle: any, activeCycle?: any }) {
+function GroupCycleControl({ group, latestCycle, activeCycle, activeCollectionTotal = 0 }: { group: any, latestCycle: any, activeCycle?: any, activeCollectionTotal?: number }) {
   const [startDate, setStartDate] = useState("")
   const [endDate, setEndDate] = useState("")
   const [isOpen, setIsOpen] = useState(false)
+  const [isGapConfirmOpen, setIsGapConfirmOpen] = useState(false)
   const [isSaving, setIsSaving] = useState(false)
   
   const db = useFirestore()
@@ -125,6 +127,17 @@ function GroupCycleControl({ group, latestCycle, activeCycle }: { group: any, la
 
   const nextCycleNumber = latestCycle ? (Number(latestCycle.cycleNumber) || 0) + 1 : 1;
   const displayGroupName = "Group " + String(group?.name || "").replace(/group/gi, '').trim();
+
+  const expectedNextStart = useMemo(() => {
+    if (!latestCycle?.endDate || !isValid(parseISO(latestCycle.endDate))) return null;
+    return addDays(parseISO(latestCycle.endDate), 1);
+  }, [latestCycle]);
+
+  const gapDays = useMemo(() => {
+    if (!expectedNextStart || !startDate || !isValid(parseISO(startDate))) return 0;
+    const diff = differenceInDays(parseISO(startDate), expectedNextStart);
+    return diff > 0 ? diff : 0;
+  }, [expectedNextStart, startDate]);
 
   const durationDays = useMemo(() => {
     if (!startDate || !endDate || endDate < startDate) return 0;
@@ -280,6 +293,8 @@ function GroupCycleControl({ group, latestCycle, activeCycle }: { group: any, la
         startDate,
         endDate,
         status: "active",
+        totalCollection: 0,
+        paymentCount: 0,
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
         completedAt: null,
@@ -290,6 +305,7 @@ function GroupCycleControl({ group, latestCycle, activeCycle }: { group: any, la
         batch.update(doc(db, 'cycles', activeDoc.id), {
           status: 'completed',
           ...(activeDoc.endDate ? {} : { endDate: format(subDays(parseISO(startDate), 1), 'yyyy-MM-dd') }),
+          ...(typeof activeDoc.totalCollection === 'number' ? {} : { totalCollection: activeCollectionTotal }),
           completedAt: new Date().toISOString(),
           updatedAt: new Date().toISOString()
         });
@@ -345,6 +361,7 @@ function GroupCycleControl({ group, latestCycle, activeCycle }: { group: any, la
 
       await createAuditLog(db, user, `Launched New Operational Period: ${group.name} - Cycle ${verifiedNextNumber}`);
       toast({ title: "New Cycle Launched", description: `Group ${group.name} is now in Cycle ${verifiedNextNumber}.` });
+      setIsGapConfirmOpen(false);
       setIsOpen(false);
     } catch (error: any) {
       toast({ variant: "destructive", title: "Launch Failed", description: error.message || "Failed to initialize cycle." });
@@ -352,6 +369,15 @@ function GroupCycleControl({ group, latestCycle, activeCycle }: { group: any, la
       setIsSaving(false);
       document.body.style.pointerEvents = 'auto';
     }
+  };
+
+  const handleStartClick = () => {
+    if (isSaving || dateValidationError || isCycleOngoing) return;
+    if (gapDays > 0) {
+      setIsGapConfirmOpen(true);
+      return;
+    }
+    handleLaunchNewCycle();
   };
 
   const tooltipLabel = isCycleOngoing && activePeriod?.endDate
@@ -373,13 +399,13 @@ function GroupCycleControl({ group, latestCycle, activeCycle }: { group: any, la
           title={tooltipLabel}
           aria-label={tooltipLabel}
           className={cn(
-            "h-8 w-8 rounded-full transition-colors",
+            "h-7 w-7 rounded-full border transition-colors shadow-sm",
             isCycleOngoing
-              ? "text-primary/70 hover:text-primary hover:bg-primary/10"
-              : "text-emerald-600 bg-emerald-50 hover:bg-emerald-100 hover:text-emerald-700"
+              ? "border-border/60 bg-white text-primary/70 hover:text-primary hover:bg-muted/40"
+              : "border-emerald-300 bg-emerald-50 text-emerald-600 hover:bg-emerald-100 hover:text-emerald-700"
           )}
         >
-          <CalendarDays className="size-4" />
+          <CalendarDays className="size-3.5" />
         </Button>
       </DialogTrigger>
       <DialogContent 
@@ -466,7 +492,7 @@ function GroupCycleControl({ group, latestCycle, activeCycle }: { group: any, la
             </div>
           ) : null}
 
-          {isCycleOngoing && activePeriod?.endDate && (
+          {isCycleOngoing && activePeriod?.endDate ? (
             <div className="flex items-start gap-2.5 text-xs font-semibold text-amber-800 bg-amber-50 py-3 px-3.5 rounded-xl border border-amber-200">
               <Clock className="size-4 shrink-0 mt-0.5 text-amber-600" />
               <span>
@@ -474,7 +500,14 @@ function GroupCycleControl({ group, latestCycle, activeCycle }: { group: any, la
                 <strong>{format(parseISO(activePeriod.endDate), 'dd MMM yyyy')}</strong>. You can start Cycle {nextCycleNumber} only after it ends.
               </span>
             </div>
-          )}
+          ) : gapDays > 0 && expectedNextStart ? (
+            <div className="flex items-start gap-2.5 text-xs font-semibold text-amber-900 bg-amber-50 py-3 px-3.5 rounded-xl border border-amber-200 leading-relaxed">
+              <AlertCircle className="size-4 shrink-0 mt-0.5 text-amber-600" />
+              <span>
+                கவனம்: முந்தைய சைக்கிளுக்குப் பிறகு <strong>{gapDays} நாட்கள்</strong> இடைவெளி விடுகிறீர்கள் ({format(expectedNextStart, 'dd MMM yyyy')} → {format(parseISO(startDate), 'dd MMM yyyy')}).
+              </span>
+            </div>
+          ) : null}
         </div>
 
         <DialogFooter className="p-4 bg-muted/10 border-t border-border/40 flex-row gap-2">
@@ -488,7 +521,7 @@ function GroupCycleControl({ group, latestCycle, activeCycle }: { group: any, la
             Close
           </Button>
           <Button 
-            onClick={handleLaunchNewCycle} 
+            onClick={handleStartClick} 
             disabled={isSaving || Boolean(dateValidationError) || isCycleOngoing} 
             className="flex-[2] font-black uppercase tracking-wider h-11 rounded-xl active:scale-[0.98] transition-all shadow-md bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-45 disabled:cursor-not-allowed"
           >
@@ -497,6 +530,36 @@ function GroupCycleControl({ group, latestCycle, activeCycle }: { group: any, la
           </Button>
         </DialogFooter>
       </DialogContent>
+
+      <AlertDialog open={isGapConfirmOpen} onOpenChange={setIsGapConfirmOpen}>
+        <AlertDialogContent className="sm:max-w-[380px] rounded-2xl">
+          <AlertDialogHeader>
+            <AlertDialogTitle className="text-base font-bold text-primary">
+              நாள் இடைவெளி உறுதிப்படுத்தல்
+            </AlertDialogTitle>
+            <AlertDialogDescription className="text-sm leading-relaxed text-foreground/80">
+              முந்தைய சைக்கிள் <strong>{latestCycle?.endDate ? format(parseISO(latestCycle.endDate), 'dd MMM yyyy') : ''}</strong> அன்று முடிந்தது (அடுத்த தேதி:{" "}
+              <strong>{expectedNextStart ? format(expectedNextStart, 'dd MMM yyyy') : ''}</strong>).
+              <br /><br />
+              நீங்கள் <strong>{gapDays} நாட்கள்</strong> இடைவெளி விட்டு{" "}
+              <strong>{startDate && isValid(parseISO(startDate)) ? format(parseISO(startDate), 'dd MMM yyyy') : ''}</strong> அன்று Cycle {nextCycleNumber} தொடங்க உள்ளீர்கள். இது பரவாயில்லையா?
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter className="flex-col sm:flex-row gap-2">
+            <AlertDialogCancel disabled={isSaving} className="rounded-xl font-bold text-xs">
+              இல்லை, தேதியை மாற்று
+            </AlertDialogCancel>
+            <AlertDialogAction
+              onClick={handleLaunchNewCycle}
+              disabled={isSaving}
+              className="rounded-xl font-bold text-xs bg-emerald-600 hover:bg-emerald-700 text-white"
+            >
+              {isSaving ? <Loader2 className="size-3.5 mr-1.5 animate-spin" /> : null}
+              ஆம், தொடங்கு
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </Dialog>
   )
 }
@@ -551,7 +614,7 @@ export default function RoundsPage() {
   } = useDashboardData();
 
   const [walletOlderPayments, setWalletOlderPayments] = useState<any[]>([])
-  const [walletLoadedFromDate, setWalletLoadedFromDate] = useState<string | null>(null)
+  const [walletLoadedGroups, setWalletLoadedGroups] = useState<Set<string>>(() => new Set())
   const [isWalletLoadingOlder, setIsWalletLoadingOlder] = useState(false)
 
   useEffect(() => { setMounted(true) }, [])
@@ -609,7 +672,22 @@ export default function RoundsPage() {
     });
 
     chitSchemes.forEach(group => {
-      map.set(String(group.name || '').trim().toLowerCase(), 0);
+      const normKey = String(group.name || '').trim().toLowerCase();
+      const activeCycle = activeCycleByGroup.get(normKey);
+      if (activeCycle && activeCycle.startDate < earliestPaymentDate && typeof activeCycle.totalCollection === 'number') {
+        map.set(normKey, activeCycle.totalCollection);
+      } else {
+        map.set(normKey, 0);
+      }
+    });
+
+    const knownCycleIdsByGroup = new Map<string, Set<string>>();
+    allCycles.forEach(c => {
+      if (c.id && c.name) {
+        const normKey = normalizeGroupName(c.name);
+        if (!knownCycleIdsByGroup.has(normKey)) knownCycleIdsByGroup.set(normKey, new Set());
+        knownCycleIdsByGroup.get(normKey)!.add(c.id);
+      }
     });
 
     allPayments.forEach(p => {
@@ -619,6 +697,15 @@ export default function RoundsPage() {
 
       const activeCycle = activeCycleByGroup.get(memberGroup);
       if (!activeCycle) return;
+      if (activeCycle.startDate < earliestPaymentDate && typeof activeCycle.totalCollection === 'number') return;
+
+      const knownIds = knownCycleIdsByGroup.get(normalizeGroupName(activeCycle.name));
+      if (p.cycleId && knownIds && knownIds.has(p.cycleId)) {
+        if (p.cycleId === activeCycle.id) {
+          map.set(memberGroup, (map.get(memberGroup) || 0) + getPaymentAmount(p));
+        }
+        return;
+      }
 
       const pDate = getPaymentDateStr(p);
       if (pDate != null && pDate >= activeCycle.startDate && (activeCycle.endDate ? pDate <= activeCycle.endDate : true)) {
@@ -628,7 +715,7 @@ export default function RoundsPage() {
     });
 
     return map;
-  }, [allCycles, allPayments, members, chitSchemes]);
+  }, [allCycles, allPayments, members, chitSchemes, earliestPaymentDate]);
 
   const groupPendingCounts = useMemo(() => {
     const map = new Map<string, number>();
@@ -781,6 +868,14 @@ export default function RoundsPage() {
   }, [reconciliationGroupCycles]);
 
   const getGroupCycleCollection = (groupName: string, cycle: any) => {
+    if (!cycle) return 0;
+    // Fast 0ms path: completed cycles (and archived active cycles older than the 45-day cache) use stored totalCollection
+    if (
+      typeof cycle.totalCollection === 'number' &&
+      (cycle.status === 'completed' || (cycle.startDate && cycle.startDate < earliestPaymentDate))
+    ) {
+      return cycle.totalCollection;
+    }
     return computeGroupCycleCollection(
       groupName,
       cycle,
@@ -798,24 +893,43 @@ export default function RoundsPage() {
 
   useEffect(() => {
     if (!isCollectionPopupOpen || !activePopupGroupName || !reconciliationCycles.length) return;
-    const starts = reconciliationCycles.map((c) => c.startDate).filter(Boolean).sort();
-    const oldestStart = starts[0];
-    if (!oldestStart || oldestStart >= earliestPaymentDate) return;
-    if (walletLoadedFromDate && walletLoadedFromDate <= oldestStart) return;
+    const groupKey = String(activePopupGroupName).replace(/group/gi, '').trim().toLowerCase();
+    if (walletLoadedGroups.has(groupKey)) return;
+
+    // Only fetch older payments if any older cycle is missing its pre-computed totalCollection
+    const olderCycleIds = reconciliationCycles
+      .filter((c) => c.id && typeof c.totalCollection !== 'number' && (!c.startDate || c.startDate < earliestPaymentDate))
+      .map((c) => c.id);
+
+    if (olderCycleIds.length === 0) {
+      setWalletLoadedGroups((prev) => new Set(prev).add(groupKey));
+      return;
+    }
 
     let cancelled = false;
     setIsWalletLoadingOlder(true);
-    getDocs(
-      query(
-        collection(db, 'payments'),
-        where('paymentDate', '>=', oldestStart),
-        where('paymentDate', '<', earliestPaymentDate),
-      ),
+
+    // Fetch only this group's older cycles in chunks of 30 cycleIds (avoids scanning other groups' payments)
+    const chunks: string[][] = [];
+    for (let i = 0; i < olderCycleIds.length; i += 30) {
+      chunks.push(olderCycleIds.slice(i, i + 30));
+    }
+
+    Promise.all(
+      chunks.map((chunk) =>
+        getDocs(query(collection(db, 'payments'), where('cycleId', 'in', chunk)))
+      )
     )
-      .then((snap) => {
+      .then((snaps) => {
         if (!cancelled) {
-          setWalletOlderPayments(snap.docs.map((d) => ({ ...d.data(), id: d.id })));
-          setWalletLoadedFromDate(oldestStart);
+          const fetched = snaps.flatMap((snap) => snap.docs.map((d) => ({ ...d.data(), id: d.id })));
+          setWalletOlderPayments((prev) => {
+            const map = new Map<string, any>();
+            prev.forEach((p) => { if (p?.id) map.set(p.id, p); });
+            fetched.forEach((p) => { if (p?.id) map.set(p.id, p); });
+            return Array.from(map.values());
+          });
+          setWalletLoadedGroups((prev) => new Set(prev).add(groupKey));
         }
       })
       .catch(() => {})
@@ -826,7 +940,7 @@ export default function RoundsPage() {
     return () => {
       cancelled = true;
     };
-  }, [isCollectionPopupOpen, activePopupGroupName, reconciliationCycles, earliestPaymentDate, db, walletLoadedFromDate]);
+  }, [isCollectionPopupOpen, activePopupGroupName, reconciliationCycles, earliestPaymentDate, db, walletLoadedGroups]);
 
   const groupCyclesForActive = (allCycles || []).filter(c => {
     const cNameClean = String(c?.name || "").replace(/group/gi, '').trim().toLowerCase();
@@ -881,6 +995,13 @@ export default function RoundsPage() {
       batch.update(memberRef, {
         totalPaid: increment(pAmt)
       });
+
+      if (activeCycle?.id && typeof activeCycle.totalCollection === 'number') {
+        batch.update(doc(db, 'cycles', activeCycle.id), {
+          totalCollection: increment(pAmt),
+          paymentCount: increment(1),
+        });
+      }
 
       await batch.commit();
 
@@ -957,6 +1078,14 @@ export default function RoundsPage() {
     } catch (e: any) { toast({ variant: "destructive", title: "Error", description: e.message || "Failed to update profile." }); } finally { setIsActionPending(false); }
   }
 
+  const sortedSchemes = useMemo(
+    () =>
+      [...chitSchemes].sort((a, b) =>
+        normalizeGroupName(a.name).localeCompare(normalizeGroupName(b.name))
+      ),
+    [chitSchemes],
+  );
+
   // Show skeleton cards until core shared data is ready — avoids flashing 0s
   if (!mounted) return (<div className="flex h-[60vh] items-center justify-center"><Loader2 className="size-8 animate-spin text-primary" /></div>)
   if (isCoreDataLoading) return (
@@ -977,8 +1106,8 @@ export default function RoundsPage() {
           <div className="space-y-1.5"><h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-primary font-headline uppercase">Seat Reservations</h2><p className="text-sm text-muted-foreground font-medium">Manage schemes and isolated audit periods.</p></div>
           <Button onClick={() => setIsAddChitDialogOpen(true)} className="font-bold gap-2 px-6 h-11 shadow-lg bg-primary hover:bg-primary/90 active:scale-[0.98] transition-all"><Plus className="size-5" /> Add Scheme</Button>
         </div>
-        <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-          {chitSchemes.map((group) => {
+        <div className="grid gap-6 grid-cols-1 sm:grid-cols-2 lg:grid-cols-3">
+          {sortedSchemes.map((group) => {
             const sortedCycles = getSortedGroupCycles(group.name, allCycles || []);
             const activeCycle = sortedCycles.find(c => c.status === 'active');
             const cycleNumber = activeCycle ? activeCycle.cycleNumber : null;
@@ -987,60 +1116,88 @@ export default function RoundsPage() {
             const currentOccupancy = groupOccupancy.get(groupNameLower) || 0;
             const groupPendingCount = groupPendingCounts.get(groupNameLower) || 0;
 
-            const isExpired = activeCycle && activeCycle.endDate && isAfter(startOfDay(new Date()), startOfDay(parseISO(activeCycle.endDate)));
+            const isExpired = Boolean(activeCycle && activeCycle.endDate && isAfter(startOfDay(new Date()), startOfDay(parseISO(activeCycle.endDate))));
 
             const latestCycle = sortedCycles[sortedCycles.length - 1];
+            const daysText = activeCycle
+              ? isExpired
+                ? 'Expired'
+                : activeCycle.endDate
+                  ? `${differenceInDays(parseISO(activeCycle.endDate), parseISO(activeCycle.startDate)) + 1} Days`
+                  : 'Active'
+              : null;
 
             return (
-              <Card key={group.id} className="group hover:shadow-xl transition-all border-border/60 overflow-hidden flex flex-col relative bg-card shadow-sm rounded-2xl">
-                <div className="absolute top-3 right-3 flex items-center gap-2">
-                  <DropdownMenu>
-                    <DropdownMenuTrigger asChild>
-                      <Button variant="ghost" size="icon" className="h-8 w-8 rounded-full transition-colors">
-                        <MoreVertical className="size-4" />
-                      </Button>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end">
-                      <DropdownMenuItem onSelect={() => { setChitToEdit(group); setIsEditChitDialogOpen(true); }}><Pencil className="size-4 mr-2" /> Edit Scheme</DropdownMenuItem>
-                      <DropdownMenuSeparator />
-                      <DropdownMenuItem className="text-destructive" onSelect={() => { setChitToDelete(group); setIsDeleteChitDialogOpen(true); }}><Trash2 className="size-4 mr-2" /> Delete Scheme</DropdownMenuItem>
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                  <Button variant="ghost" size="icon" className="h-8 w-8 rounded-full hover:bg-primary/10 text-primary/70 hover:text-primary transition-colors" onClick={() => { setActivePopupGroupName(group.name); setSelectedReconciliationCycleId(activeCycle?.id || null); setIsCollectionPopupOpen(true); }}><Wallet className="size-4" /></Button>
-                  <GroupCycleControl group={group} latestCycle={latestCycle} activeCycle={activeCycle} />
+              <Card key={group.id} className="group hover:shadow-xl transition-all border-border/60 overflow-hidden flex flex-col bg-card shadow-sm rounded-2xl">
+                {/* Zone 1: Tinted Header Strip (Full Group Name + Action Icons) */}
+                <div className={cn(
+                  "px-4 py-3.5 border-b border-border/50 flex items-center justify-between gap-2",
+                  isExpired ? "bg-rose-50/75" : "bg-muted/40"
+                )}>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <CardTitle className="text-lg font-extrabold tracking-tight text-foreground whitespace-nowrap">
+                      {getDisplayName(group.name)}
+                    </CardTitle>
+                    <Badge variant="outline" className="shrink-0 text-[9px] font-black uppercase tracking-wider px-2 py-0.5 bg-white border-border/60 text-primary">
+                      {group.collectionType}
+                    </Badge>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      title="Total Collections"
+                      className="h-7 w-7 rounded-full border border-border/60 bg-white hover:bg-muted/40 text-primary/70 hover:text-primary transition-colors shadow-sm"
+                      onClick={() => { setActivePopupGroupName(group.name); setSelectedReconciliationCycleId(activeCycle?.id || null); setIsCollectionPopupOpen(true); }}
+                    >
+                      <Wallet className="size-3.5" />
+                    </Button>
+                    <GroupCycleControl group={group} latestCycle={latestCycle} activeCycle={activeCycle} activeCollectionTotal={getGroupActiveCycleCollection(group.name)} />
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <Button variant="ghost" size="icon" className="h-7 w-7 rounded-full border border-border/60 bg-white hover:bg-muted/40 text-muted-foreground transition-colors shadow-sm">
+                          <MoreVertical className="size-3.5" />
+                        </Button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end">
+                        <DropdownMenuItem onSelect={() => { setChitToEdit(group); setIsEditChitDialogOpen(true); }}><Pencil className="size-4 mr-2" /> Edit Scheme</DropdownMenuItem>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuItem className="text-destructive" onSelect={() => { setChitToDelete(group); setIsDeleteChitDialogOpen(true); }}><Trash2 className="size-4 mr-2" /> Delete Scheme</DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  </div>
                 </div>
-                <CardHeader className="p-5 pb-3 space-y-1.5 border-b border-border/40">
-                  <div className="flex items-center gap-2">
-                    <Badge variant="outline" className="w-fit text-[10px] font-black uppercase tracking-widest px-2.5 py-0.5 bg-primary/5 border-primary/20 text-primary">{group.collectionType}</Badge>
-                    {activeCycle && (
-                      <Badge className={cn("text-[10px] font-black uppercase tracking-tighter h-5", isExpired ? "bg-destructive/10 text-destructive border-destructive/20" : "bg-emerald-50 text-emerald-700 border-emerald-100")}>
-                        {isExpired ? 'Expired' : activeCycle.endDate ? `${differenceInDays(parseISO(activeCycle.endDate), parseISO(activeCycle.startDate)) + 1} Days` : 'In Progress'}
-                      </Badge>
-                    )}
+
+                {/* Zone 2: Full Cycle Date Range & Clean Days Indicator */}
+                <div className="px-4 py-2.5 border-b border-border/40 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 bg-white">
+                  <div className="flex items-center gap-1.5 text-[10px] font-bold text-muted-foreground/80 uppercase tracking-wider whitespace-nowrap">
+                    <Calendar className="size-3 text-primary/50 shrink-0" />
+                    <span>
+                      {activeCycle ? (
+                        <>{cycleNumber ? `Cycle ${cycleNumber} | ` : ''}{format(parseISO(activeCycle.startDate), 'MMM dd')} → {activeCycle.endDate ? format(parseISO(activeCycle.endDate), 'MMM dd') : '...'}</>
+                      ) : 'No Active Cycle'}
+                    </span>
                   </div>
-                  <CardTitle className="text-xl font-bold tracking-tight text-foreground whitespace-nowrap overflow-visible pr-24">{getDisplayName(group.name)}</CardTitle>
-                  <div className="flex items-center gap-1.5 text-[10px] font-bold text-muted-foreground/60 uppercase tracking-widest">
-                    <Calendar className="size-3 text-primary/40" />
-                    {activeCycle ? (
-                      <>{cycleNumber ? `Cycle ${cycleNumber} | ` : ''}{format(parseISO(activeCycle.startDate), 'MMM dd')} → {activeCycle.endDate ? format(parseISO(activeCycle.endDate), 'MMM dd') : '...'}</>
-                    ) : 'No Active Cycle'}
-                  </div>
-                  {isExpired && (
-                    <div className="flex items-center gap-1.5 mt-1 bg-destructive/10 px-2 py-0.5 rounded-md w-fit border border-destructive/20 animate-pulse">
-                      <AlertCircle className="size-3 text-destructive" />
-                      <span className="text-[8px] font-black text-destructive uppercase tracking-tighter">Cycle Completed</span>
-                    </div>
+                  {daysText && (
+                    <span className={cn(
+                      "inline-flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-wider shrink-0 whitespace-nowrap",
+                      isExpired ? "text-rose-600" : "text-emerald-700"
+                    )}>
+                      <span className={cn("h-1.5 w-1.5 rounded-full", isExpired ? "bg-rose-500" : "bg-emerald-500")} />
+                      {daysText}
+                    </span>
                   )}
-                </CardHeader>
+                </div>
+
                 <CardContent className="p-5 flex-1 flex flex-col justify-between">
-                  <div className="space-y-2">
+                  <div className="space-y-2.5">
                     <div className="flex justify-between items-center text-xs"><span className="text-muted-foreground font-semibold">Scheme Amount</span><span className="font-bold text-primary">₹{(group.monthlyAmount || 0).toLocaleString()}</span></div>
                     <div className="flex justify-between items-center text-xs"><span className="text-amber-600 font-semibold">Pending Count</span><span className={cn("font-bold text-sm", groupPendingCount > 0 ? "text-amber-500" : "text-emerald-600")}>{groupPendingCount}</span></div>
                     <div className="flex justify-between items-center text-xs"><span className="text-muted-foreground font-semibold">Occupancy</span><span className="font-black tabular-nums">{currentOccupancy} / {group.totalMembers}</span></div>
                   </div>
-                  <div className="pt-4 mt-2 border-t border-dashed border-border/60"><div className="flex justify-between items-center"><span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground/70">Cycle Collection</span><span className="font-black text-emerald-600 text-base tabular-nums">₹{getGroupActiveCycleCollection(group.name).toLocaleString()}</span></div></div>
+                  <div className="pt-4 mt-3 border-t border-dashed border-border/60"><div className="flex justify-between items-center"><span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground/70">Cycle Collection</span><span className="font-black text-emerald-600 text-base tabular-nums">₹{getGroupActiveCycleCollection(group.name).toLocaleString()}</span></div></div>
                 </CardContent>
-                <CardFooter className="p-1.5 bg-muted/5 border-t border-border/40"><Button variant="ghost" className="w-full h-7 font-black text-[10px] uppercase tracking-[0.2em] hover:bg-primary hover:text-primary-foreground rounded-lg" onClick={() => setSelectedChitId(group.id)}>View Board</Button></CardFooter>
+                <CardFooter className="p-1.5 bg-muted/5 border-t border-border/40"><Button variant="ghost" className="w-full h-8 font-black text-[10px] uppercase tracking-[0.2em] hover:bg-primary hover:text-primary-foreground rounded-lg" onClick={() => setSelectedChitId(group.id)}>View Board</Button></CardFooter>
               </Card>
             );
           })}

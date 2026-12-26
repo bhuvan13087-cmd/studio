@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Input } from "@/components/ui/input"
 import { useFirestore, useCollection, useMemoFirebase, useUser, useDashboardData } from "@/firebase"
-import { collection, query, orderBy, serverTimestamp, doc, increment, writeBatch, where } from "firebase/firestore"
+import { collection, query, serverTimestamp, doc, increment, writeBatch, where } from "firebase/firestore"
 import { useRouter } from "next/navigation"
 import { format, parseISO, eachDayOfInterval, isAfter, max, startOfDay } from "date-fns"
 import { useToast } from "@/hooks/use-toast"
@@ -78,10 +78,10 @@ export default function HistoryCollectionPage({ params }: { params: Promise<{ gr
   const needsHistoricalPayments = !!(selectedCycle?.startDate && selectedCycle.startDate < sharedEarliestDate)
 
   const historicalPaymentsQuery = useMemoFirebase(() => (
-    needsHistoricalPayments && selectedCycle?.startDate
-      ? query(collection(db, 'payments'), where('paymentDate', '>=', selectedCycle.startDate), orderBy('paymentDate', 'desc'))
+    needsHistoricalPayments && selectedCycle?.id
+      ? query(collection(db, 'payments'), where('cycleId', '==', selectedCycle.id))
       : null
-  ), [db, needsHistoricalPayments, selectedCycle?.startDate])
+  ), [db, needsHistoricalPayments, selectedCycle?.id])
   const { data: historicalPayments, isLoading: historicalPaymentsLoading } = useCollection(historicalPaymentsQuery)
 
   const paymentsData = needsHistoricalPayments ? historicalPayments : sharedPayments
@@ -221,6 +221,11 @@ export default function HistoryCollectionPage({ params }: { params: Promise<{ gr
       // 2. Increment member cumulative totalPaid atomically
       batch.update(doc(db, 'members', selectedMember.id), {
         totalPaid: increment(Number(paymentData.amount))
+      })
+      // 3. Keep cycle totalCollection in sync for instant Wallet popup
+      batch.update(doc(db, 'cycles', selectedCycle.id), {
+        totalCollection: increment(Number(paymentData.amount)),
+        paymentCount: increment(1)
       })
       
       await batch.commit()
