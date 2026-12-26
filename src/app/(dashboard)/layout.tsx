@@ -5,7 +5,8 @@ import { useState, useEffect } from "react"
 import { SidebarInset, SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar"
 import { AppSidebar } from "@/components/layout/app-sidebar"
 import { Toaster } from "@/components/ui/toaster"
-import { useUser, DashboardDataProvider } from "@/firebase"
+import { useUser, useAuth, DashboardDataProvider } from "@/firebase"
+import { signOut } from "firebase/auth"
 import { useRouter } from "next/navigation"
 import { format } from "date-fns"
 import Image from "next/image"
@@ -16,6 +17,7 @@ export default function DashboardLayout({
   children: React.ReactNode
 }) {
   const { user, isUserLoading } = useUser()
+  const auth = useAuth()
   const router = useRouter()
   const [currentTime, setCurrentTime] = useState<Date | null>(null)
 
@@ -26,10 +28,14 @@ export default function DashboardLayout({
   }, [])
 
   useEffect(() => {
-    if (!isUserLoading && !user) {
-      router.replace("/login")
+    if (!isUserLoading) {
+      if (!user) {
+        router.replace("/login")
+      } else if (user.isAnonymous) {
+        signOut(auth).finally(() => router.replace("/login"))
+      }
     }
-  }, [user, isUserLoading, router])
+  }, [user, isUserLoading, router, auth])
 
   // Prefetch sibling dashboard routes (especially for mobile where sidebar links are hidden in a closed Sheet)
   useEffect(() => {
@@ -41,7 +47,7 @@ export default function DashboardLayout({
     return () => clearTimeout(timer)
   }, [user, router])
 
-  if (isUserLoading || !user) {
+  if (isUserLoading || !user || user.isAnonymous) {
     return (
       <div className="flex min-h-screen items-center justify-center">
         <div className="animate-pulse text-muted-foreground italic">Authenticating...</div>

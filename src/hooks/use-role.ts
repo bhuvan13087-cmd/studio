@@ -13,8 +13,8 @@ export type UserRole = 'admin' | 'member';
 export function useRole() {
   const { user, isUserLoading: isLoading } = useUser();
 
-  // For now, any authenticated user is considered an admin with full access.
-  const isAdmin = !!user;
+  // Only verified non-anonymous authenticated users hold administrative access.
+  const isAdmin = Boolean(user && !user.isAnonymous);
   const role: UserRole = isAdmin ? 'admin' : 'member';
 
   return {

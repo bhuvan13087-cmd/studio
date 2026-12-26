@@ -1,9 +1,10 @@
 rules_version = '2';
 
 /**
- * FIRESTORE SECURITY RULES - PROTOTYPING MODE
- * 
- * Simplified to ensure all authenticated users have full administrative access.
+ * FIRESTORE SECURITY RULES
+ *
+ * Strictly locks down Firestore to authorized non-anonymous administrators only.
+ * Unauthenticated users, anonymous sessions, and non-admin accounts are denied.
  */
 
 service cloud.firestore {
@@ -15,8 +16,19 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function isNonAnonymousUser() {
+      return isSignedIn() &&
+        'firebase' in request.auth.token &&
+        'sign_in_provider' in request.auth.token.firebase &&
+        request.auth.token.firebase.sign_in_provider != 'anonymous';
+    }
+
     function isAdmin() {
-      return isSignedIn();
+      return isNonAnonymousUser() && (
+        request.auth.uid == '32NLavzylraNEdFdqpUTwNE1ArA3' ||
+        ('email' in request.auth.token && request.auth.token.email == 'admin@gmail.com') ||
+        exists(/databases/$(database)/documents/roles_admin/$(request.auth.uid))
+      );
     }
 
     // --- Collection Rules ---
@@ -54,9 +66,14 @@ service cloud.firestore {
     match /monthlyTargets/{targetId} {
       allow list, get, create, update, delete: if isAdmin();
     }
-    
+
     match /systemMetadata/{docId} {
       allow get, list, create, update, delete: if isAdmin();
+    }
+
+    // Default deny for any other collection or subcollection path
+    match /{document=**} {
+      allow read, write: if false;
     }
   }
 }

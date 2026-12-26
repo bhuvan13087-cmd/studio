@@ -39,6 +39,10 @@ next-env.d.ts
 
 .genkit/*
 .env*
+*firebase-adminsdk*.json
+serviceAccount*.json
+*.key
+*.p12
 
 # firebase
 firebase-debug.log
