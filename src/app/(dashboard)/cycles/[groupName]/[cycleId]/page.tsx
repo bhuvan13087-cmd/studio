@@ -104,11 +104,21 @@ export default function CycleDetailsPage({ params }: { params: Promise<{ groupNa
 
     const memberIds = new Set(groupMembers.map(m => m.id))
 
-    // Filter payments strictly within this cycle range (inclusive) using chit-engine
+    const knownCycleIds = new Set(
+      (Array.isArray(cyclesData) ? cyclesData : [])
+        .filter((c) => groupsMatch(c?.name, groupName))
+        .map((c) => c.id)
+        .filter(Boolean)
+    )
+
+    // Filter payments strictly within this cycle (cycleId-first to prevent double-counting overlapping dates)
     const cyclePayments = (Array.isArray(paymentsData) ? paymentsData : [])
       .filter(p => {
         if (!memberIds.has(p.memberId)) return false
         if (!isPaymentSuccess(p, false)) return false
+        if (p.cycleId && knownCycleIds.has(p.cycleId)) {
+          return p.cycleId === selectedCycle.id
+        }
         const recordDate = getPaymentDateStr(p);
         return recordDate && recordDate >= startDate && (endDate ? recordDate <= endDate : true);
       })

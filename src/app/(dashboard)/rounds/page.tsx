@@ -73,6 +73,8 @@ import {
   computeTotalPaidInActiveCycle,
   handlePopupBlur,
   groupsMatch,
+  getSortedGroupCycles,
+  computeGroupCycleCollection,
 } from "@/lib/chit-engine"
 
 const INITIAL_CHIT_STATE = { 
@@ -287,6 +289,7 @@ function GroupCycleControl({ group, latestCycle, activeCycle }: { group: any, la
       uniqueActiveDocs.forEach(activeDoc => {
         batch.update(doc(db, 'cycles', activeDoc.id), {
           status: 'completed',
+          ...(activeDoc.endDate ? {} : { endDate: format(subDays(parseISO(startDate), 1), 'yyyy-MM-dd') }),
           completedAt: new Date().toISOString(),
           updatedAt: new Date().toISOString()
         });
@@ -548,6 +551,7 @@ export default function RoundsPage() {
   } = useDashboardData();
 
   const [walletOlderPayments, setWalletOlderPayments] = useState<any[]>([])
+  const [walletLoadedFromDate, setWalletLoadedFromDate] = useState<string | null>(null)
   const [isWalletLoadingOlder, setIsWalletLoadingOlder] = useState(false)
 
   useEffect(() => { setMounted(true) }, [])
@@ -756,20 +760,35 @@ export default function RoundsPage() {
 
   const walletPaymentsCombined = useMemo(() => {
     if (!walletOlderPayments.length) return allPayments;
-    return [...allPayments, ...walletOlderPayments];
+    const map = new Map<string, any>();
+    allPayments.forEach((p) => { if (p?.id) map.set(p.id, p); });
+    walletOlderPayments.forEach((p) => { if (p?.id && !map.has(p.id)) map.set(p.id, p); });
+    return Array.from(map.values());
   }, [allPayments, walletOlderPayments]);
 
+  const reconciliationGroupCycles = useMemo(() => {
+    if (!activePopupGroupName || !allCycles) return [];
+    return getSortedGroupCycles(activePopupGroupName, allCycles);
+  }, [activePopupGroupName, allCycles]);
+
+  const reconciliationCycles = useMemo(() => {
+    return reconciliationGroupCycles
+      .map((c) => ({
+        ...c,
+        displayLabel: `Cycle ${c.cycleNumber}`,
+      }))
+      .reverse();
+  }, [reconciliationGroupCycles]);
+
   const getGroupCycleCollection = (groupName: string, cycle: any) => {
-    if (!cycle || !walletPaymentsCombined || !members) return 0;
-    const groupMemberIds = new Set(members.filter(m => groupsMatch(m.chitGroup, groupName)).map(m => m.id));
-    return walletPaymentsCombined
-      .filter(p => {
-        if (!groupMemberIds.has(p.memberId)) return false;
-        if (!isPaymentSuccess(p)) return false;
-        const pDate = getPaymentDateStr(p);
-        return pDate != null && pDate >= cycle.startDate && (cycle.endDate ? pDate <= cycle.endDate : true);
-      })
-      .reduce((acc, p) => acc + getPaymentAmount(p), 0);
+    return computeGroupCycleCollection(
+      groupName,
+      cycle,
+      reconciliationGroupCycles,
+      walletPaymentsCombined,
+      members,
+      true,
+    ).totalAmount;
   };
 
   const getGroupActiveCycleCollection = (groupName: string) => {
@@ -777,34 +796,12 @@ export default function RoundsPage() {
     return groupActiveCycleCollections.get(normalised) || 0;
   };
 
-  const reconciliationCycles = useMemo(() => {
-    if (!activePopupGroupName || !allCycles) return [];
-    const filtered = allCycles.filter((c) => groupsMatch(c?.name, activePopupGroupName));
-
-    // Deduplicate only by document ID so no cycle is hidden
-    const byId = new Map<string, any>();
-    filtered.forEach((c) => {
-      if (c?.id) byId.set(c.id, c);
-    });
-
-    const sorted = Array.from(byId.values()).sort((a, b) => {
-      const numA = Number(a?.cycleNumber) || 0;
-      const numB = Number(b?.cycleNumber) || 0;
-      if (numA > 0 && numB > 0 && numA !== numB) return numA - numB;
-      return String(a?.startDate || "").localeCompare(String(b?.startDate || ""));
-    });
-
-    return sorted.map((c, i) => ({
-      ...c,
-      displayLabel: `Cycle ${Number(c.cycleNumber) || (i + 1)}`
-    })).reverse();
-  }, [activePopupGroupName, allCycles]);
-
   useEffect(() => {
     if (!isCollectionPopupOpen || !activePopupGroupName || !reconciliationCycles.length) return;
     const starts = reconciliationCycles.map((c) => c.startDate).filter(Boolean).sort();
     const oldestStart = starts[0];
-    if (!oldestStart || oldestStart >= earliestPaymentDate || walletOlderPayments.length > 0) return;
+    if (!oldestStart || oldestStart >= earliestPaymentDate) return;
+    if (walletLoadedFromDate && walletLoadedFromDate <= oldestStart) return;
 
     let cancelled = false;
     setIsWalletLoadingOlder(true);
@@ -818,6 +815,7 @@ export default function RoundsPage() {
       .then((snap) => {
         if (!cancelled) {
           setWalletOlderPayments(snap.docs.map((d) => ({ ...d.data(), id: d.id })));
+          setWalletLoadedFromDate(oldestStart);
         }
       })
       .catch(() => {})
@@ -828,7 +826,7 @@ export default function RoundsPage() {
     return () => {
       cancelled = true;
     };
-  }, [isCollectionPopupOpen, activePopupGroupName, reconciliationCycles, earliestPaymentDate, db, walletOlderPayments.length]);
+  }, [isCollectionPopupOpen, activePopupGroupName, reconciliationCycles, earliestPaymentDate, db, walletLoadedFromDate]);
 
   const groupCyclesForActive = (allCycles || []).filter(c => {
     const cNameClean = String(c?.name || "").replace(/group/gi, '').trim().toLowerCase();
@@ -981,15 +979,9 @@ export default function RoundsPage() {
         </div>
         <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
           {chitSchemes.map((group) => {
-            const groupCycles = (allCycles || []).filter(c => {
-              const cNameClean = String(c?.name || "").replace(/group/gi, '').trim().toLowerCase();
-              const gNameClean = String(group?.name || "").replace(/group/gi, '').trim().toLowerCase();
-              return cNameClean === gNameClean;
-            });
-            const uniqueStarts = Array.from(new Set(groupCycles.map(c => c.startDate || ""))).filter(Boolean).sort((a, b) => a.localeCompare(b));
-            
-            const activeCycle = groupCycles.find(c => c.status === 'active');
-            const cycleNumber = activeCycle ? (Number(activeCycle.cycleNumber) || (uniqueStarts.indexOf(activeCycle.startDate) + 1)) : null;
+            const sortedCycles = getSortedGroupCycles(group.name, allCycles || []);
+            const activeCycle = sortedCycles.find(c => c.status === 'active');
+            const cycleNumber = activeCycle ? activeCycle.cycleNumber : null;
             
             const groupNameLower = String(group.name || '').trim().toLowerCase();
             const currentOccupancy = groupOccupancy.get(groupNameLower) || 0;
@@ -997,7 +989,6 @@ export default function RoundsPage() {
 
             const isExpired = activeCycle && activeCycle.endDate && isAfter(startOfDay(new Date()), startOfDay(parseISO(activeCycle.endDate)));
 
-            const sortedCycles = [...groupCycles].sort((a, b) => (Number(a.cycleNumber) || 0) - (Number(b.cycleNumber) || 0));
             const latestCycle = sortedCycles[sortedCycles.length - 1];
 
             return (

@@ -2,14 +2,14 @@
 "use client"
 
 import * as React from "react"
-import { Loader2, ChevronLeft, History, Pencil, Save, ShieldCheck, Archive, Eye, AlertTriangle } from "lucide-react"
+import { Loader2, ChevronLeft, History, Pencil, Save, ShieldCheck, Archive, Eye } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { useFirestore, useUser, useDashboardData } from "@/firebase"
 import { doc, writeBatch } from "firebase/firestore"
 import { useRouter } from "next/navigation"
 import { format, parseISO, subDays } from "date-fns"
 import { cn, withTimeout } from "@/lib/utils"
-import { groupsMatch } from "@/lib/chit-engine"
+import { getSortedGroupCycles } from "@/lib/chit-engine"
 import {
   Dialog,
   DialogContent,
@@ -49,65 +49,11 @@ export default function GroupCyclesPage({ params }: { params: Promise<{ groupNam
 
   const { cycles: allCycles, isCyclesLoading: isLoading } = useDashboardData()
 
-  const { activeCycles, pastCycles, anomalies } = React.useMemo(() => {
-    if (!Array.isArray(allCycles)) return { activeCycles: [], pastCycles: [], anomalies: [] as string[] }
-
-    const filtered = allCycles.filter((c) => groupsMatch(c?.name, groupName))
-
-    // Deduplicate ONLY by document ID so cycles sharing a startDate are never hidden
-    const byId = new Map<string, any>()
-    filtered.forEach((c) => {
-      if (c?.id) byId.set(c.id, c)
-    })
-
-    // Sort strictly by cycleNumber ascending, with startDate & createdAt as tie-breakers
-    const sorted = Array.from(byId.values()).sort((a, b) => {
-      const numA = Number(a?.cycleNumber) || 0
-      const numB = Number(b?.cycleNumber) || 0
-      if (numA > 0 && numB > 0 && numA !== numB) return numA - numB
-      const startCmp = String(a?.startDate || '').localeCompare(String(b?.startDate || ''))
-      if (startCmp !== 0) return startCmp
-      return String(a?.createdAt || '').localeCompare(String(b?.createdAt || ''))
-    })
-
-    const numbered = sorted.map((c, i) => ({
-      ...c,
-      cycleNumber: Number(c.cycleNumber) || (i + 1),
-    }))
-
-    // Detect non-destructive data anomalies for visibility
-    const detectedAnomalies: string[] = []
-    const seenStarts = new Map<string, number[]>()
-    for (let i = 0; i < numbered.length; i++) {
-      const curr = numbered[i]
-      if (curr.startDate) {
-        const list = seenStarts.get(curr.startDate) || []
-        list.push(curr.cycleNumber)
-        seenStarts.set(curr.startDate, list)
-      }
-      if (i > 0) {
-        const prev = numbered[i - 1]
-        if (curr.cycleNumber - prev.cycleNumber > 1) {
-          detectedAnomalies.push(`Missing cycle numbers between Cycle ${prev.cycleNumber} and Cycle ${curr.cycleNumber}.`)
-        }
-        if (curr.startDate && prev.startDate && curr.startDate < prev.startDate) {
-          detectedAnomalies.push(`Cycle ${curr.cycleNumber} start date (${curr.startDate}) is earlier than Cycle ${prev.cycleNumber} (${prev.startDate}).`)
-        } else if (curr.startDate && prev.endDate && curr.startDate <= prev.endDate) {
-          detectedAnomalies.push(`Cycle ${curr.cycleNumber} (${curr.startDate}) overlaps Cycle ${prev.cycleNumber} end (${prev.endDate}).`)
-        }
-      }
-    }
-    seenStarts.forEach((nums, start) => {
-      if (nums.length > 1) {
-        detectedAnomalies.push(`Duplicate start date (${start}) on Cycles ${nums.join(', ')}.`)
-      }
-    })
+  const { activeCycles, pastCycles } = React.useMemo(() => {
+    if (!Array.isArray(allCycles)) return { activeCycles: [], pastCycles: [] }
+    const numbered = getSortedGroupCycles(groupName, allCycles)
 
     const active = numbered.filter((c) => c.status === 'active')
-    if (active.length > 1) {
-      detectedAnomalies.push(`Multiple active cycles detected (${active.map((c) => `Cycle ${c.cycleNumber}`).join(', ')}).`)
-    }
-
     const activeList = active.length > 0 ? active : (numbered.length > 0 ? [numbered[numbered.length - 1]] : [])
     const activeIds = new Set(activeList.map((c) => c.id))
     const pastList = numbered.filter((c) => !activeIds.has(c.id)).reverse()
@@ -115,7 +61,6 @@ export default function GroupCyclesPage({ params }: { params: Promise<{ groupNam
     return {
       activeCycles: activeList,
       pastCycles: pastList,
-      anomalies: detectedAnomalies,
     }
   }, [allCycles, groupName])
 
@@ -170,12 +115,11 @@ export default function GroupCyclesPage({ params }: { params: Promise<{ groupNam
       return;
     }
 
-    const groupCyclesSorted = (allCycles || [])
-      .filter((c) => groupsMatch(c?.name, groupName))
-      .sort((a, b) => (Number(a?.cycleNumber) || 0) - (Number(b?.cycleNumber) || 0));
+    const groupCyclesSorted = getSortedGroupCycles(groupName, allCycles || []);
 
     const currentIdx = groupCyclesSorted.findIndex(c => c.id === editingCycle.id);
     const previousCycle = currentIdx > 0 ? groupCyclesSorted[currentIdx - 1] : null;
+    const nextCycle = currentIdx >= 0 && currentIdx < groupCyclesSorted.length - 1 ? groupCyclesSorted[currentIdx + 1] : null;
 
     if (previousCycle) {
       if (previousCycle.startDate && editingCycle.startDate <= previousCycle.startDate) {
@@ -194,6 +138,15 @@ export default function GroupCyclesPage({ params }: { params: Promise<{ groupNam
         });
         return;
       }
+    }
+
+    if (nextCycle && nextCycle.startDate && editingCycle.endDate >= nextCycle.startDate) {
+      toast({
+        variant: "destructive",
+        title: "Cycle Date Overlap",
+        description: `End date must be before Cycle ${nextCycle.cycleNumber} starts (${nextCycle.startDate}).`
+      });
+      return;
     }
 
     setIsActionPending(true)
@@ -306,20 +259,6 @@ export default function GroupCyclesPage({ params }: { params: Promise<{ groupNam
       </div>
 
       <div className="space-y-8">
-        {anomalies.length > 0 && (
-          <div className="p-4 rounded-2xl border border-amber-200 bg-amber-50/70 text-amber-900 space-y-2">
-            <div className="flex items-center gap-2 text-xs font-black uppercase tracking-wider text-amber-800">
-              <AlertTriangle className="size-4 shrink-0 text-amber-600" />
-              Cycle Sequence Notices (Read-Only)
-            </div>
-            <ul className="list-disc pl-5 space-y-1 text-[11px] font-medium text-amber-800/90">
-              {anomalies.map((msg, idx) => (
-                <li key={idx}>{msg}</li>
-              ))}
-            </ul>
-          </div>
-        )}
-
         <div className="space-y-4">
           <div className="flex items-center gap-2 px-1">
             <ShieldCheck className="size-3 text-emerald-500" />

@@ -364,3 +364,156 @@ export function handlePopupBlur(e: any): void {
     e.preventDefault();
   }
 }
+
+// ---------------------------------------------------------------------------
+// D-10 · Canonical Cycle Sorting, Anomaly Analysis & Collection Attribution
+// ---------------------------------------------------------------------------
+
+/**
+ * Returns all cycles for a group deduplicated strictly by document ID
+ * and sorted chronologically by cycleNumber ascending (with startDate &
+ * createdAt tie-breakers). Never hides cycles that share a startDate.
+ */
+export function getSortedGroupCycles(groupName: string, allCycles: any[]): any[] {
+  if (!Array.isArray(allCycles) || !groupName) return [];
+  const byId = new Map<string, any>();
+  for (let i = 0; i < allCycles.length; i++) {
+    const c = allCycles[i];
+    if (c?.id && groupsMatch(c?.name, groupName)) {
+      byId.set(c.id, c);
+    }
+  }
+  const sorted = Array.from(byId.values()).sort((a, b) => {
+    const numA = Number(a?.cycleNumber) || 0;
+    const numB = Number(b?.cycleNumber) || 0;
+    if (numA > 0 && numB > 0 && numA !== numB) return numA - numB;
+    const startCmp = String(a?.startDate || '').localeCompare(String(b?.startDate || ''));
+    if (startCmp !== 0) return startCmp;
+    return String(a?.createdAt || '').localeCompare(String(b?.createdAt || ''));
+  });
+  return sorted.map((c, i) => ({
+    ...c,
+    cycleNumber: Number(c.cycleNumber) || (i + 1),
+  }));
+}
+
+export interface CycleAnalysisResult {
+  cycles: any[];
+  anomalies: string[];
+  cycleFlags: Map<string, string[]>;
+}
+
+/**
+ * Inspects a group's cycles (read-only) for duplicate startDates, overlapping
+ * boundaries, out-of-order dates, missing cycle numbers, and multiple active cycles.
+ */
+export function analyzeGroupCycles(groupName: string, allCycles: any[]): CycleAnalysisResult {
+  const numbered = getSortedGroupCycles(groupName, allCycles);
+  const anomalies: string[] = [];
+  const cycleFlags = new Map<string, string[]>();
+
+  const addFlag = (id: string, flag: string) => {
+    const list = cycleFlags.get(id) || [];
+    if (!list.includes(flag)) {
+      list.push(flag);
+      cycleFlags.set(id, list);
+    }
+  };
+
+  const seenStarts = new Map<string, any[]>();
+  for (let i = 0; i < numbered.length; i++) {
+    const curr = numbered[i];
+    if (curr.startDate) {
+      const list = seenStarts.get(curr.startDate) || [];
+      list.push(curr);
+      seenStarts.set(curr.startDate, list);
+    }
+    if (i > 0) {
+      const prev = numbered[i - 1];
+      if (curr.cycleNumber - prev.cycleNumber > 1) {
+        anomalies.push(`Missing cycle numbers between Cycle ${prev.cycleNumber} and Cycle ${curr.cycleNumber}.`);
+        addFlag(curr.id, `Gap after Cycle ${prev.cycleNumber}`);
+      }
+      if (curr.startDate && prev.startDate && curr.startDate < prev.startDate) {
+        anomalies.push(`Cycle ${curr.cycleNumber} start date (${curr.startDate}) is earlier than Cycle ${prev.cycleNumber} (${prev.startDate}).`);
+        addFlag(curr.id, 'Out-of-order start date');
+      } else if (curr.startDate && prev.endDate && curr.startDate <= prev.endDate) {
+        anomalies.push(`Cycle ${curr.cycleNumber} (${curr.startDate}) overlaps Cycle ${prev.cycleNumber} end (${prev.endDate}).`);
+        addFlag(curr.id, `Overlaps Cycle ${prev.cycleNumber}`);
+      }
+    }
+  }
+
+  seenStarts.forEach((docs, start) => {
+    if (docs.length > 1) {
+      const nums = docs.map((d) => d.cycleNumber).join(', ');
+      anomalies.push(`Duplicate start date (${start}) on Cycles ${nums}.`);
+      docs.forEach((d) => addFlag(d.id, 'Duplicate start date'));
+    }
+  });
+
+  const active = numbered.filter((c) => c.status === 'active');
+  if (active.length > 1) {
+    anomalies.push(`Multiple active cycles detected (${active.map((c) => `Cycle ${c.cycleNumber}`).join(', ')}).`);
+    active.forEach((c) => addFlag(c.id, 'Multiple active'));
+  }
+
+  return { cycles: numbered, anomalies, cycleFlags };
+}
+
+/**
+ * Computes total collection amount and payment count for a specific cycle.
+ * Attribution order:
+ *   1. If payment has a valid `cycleId` matching a known cycle in this group,
+ *      attribute it exclusively to that `cycleId` (prevents double-counting across
+ *      overlapping dates and preserves historical settlements).
+ *   2. Otherwise (legacy payments without `cycleId`), fall back to date range
+ *      [cycle.startDate, cycle.endDate].
+ */
+export function computeGroupCycleCollection(
+  groupName: string,
+  cycle: any,
+  allGroupCycles: any[],
+  payments: any[],
+  members: any[],
+  strict = true,
+): { totalAmount: number; paymentCount: number } {
+  if (!cycle || !payments || !members) return { totalAmount: 0, paymentCount: 0 };
+
+  const groupMemberIds = new Set<string>();
+  for (let i = 0; i < members.length; i++) {
+    const m = members[i];
+    if (m?.id && groupsMatch(m.chitGroup, groupName)) {
+      groupMemberIds.add(m.id);
+    }
+  }
+
+  const knownCycleIds = new Set<string>();
+  for (let i = 0; i < allGroupCycles.length; i++) {
+    if (allGroupCycles[i]?.id) knownCycleIds.add(allGroupCycles[i].id);
+  }
+
+  let totalAmount = 0;
+  let paymentCount = 0;
+  for (let i = 0; i < payments.length; i++) {
+    const p = payments[i];
+    if (!groupMemberIds.has(p.memberId)) continue;
+    if (!isPaymentSuccess(p, strict)) continue;
+
+    if (p.cycleId && knownCycleIds.has(p.cycleId)) {
+      if (p.cycleId === cycle.id) {
+        totalAmount += getPaymentAmount(p);
+        paymentCount++;
+      }
+      continue;
+    }
+
+    const pDate = getPaymentDateStr(p);
+    if (pDate != null && pDate >= cycle.startDate && (cycle.endDate ? pDate <= cycle.endDate : true)) {
+      totalAmount += getPaymentAmount(p);
+      paymentCount++;
+    }
+  }
+
+  return { totalAmount, paymentCount };
+}

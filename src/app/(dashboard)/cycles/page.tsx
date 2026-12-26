@@ -1,23 +1,18 @@
-
 "use client"
 
-import { useState, useEffect } from "react"
-import { Loader2, FolderKanban, ChevronRight, History, ShieldCheck, Database, CalendarSearch } from "lucide-react"
+import { useState, useEffect, useMemo } from "react"
+import { Loader2, FolderKanban, ChevronRight, History, Database, CalendarSearch } from "lucide-react"
 import { useDashboardData } from "@/firebase"
 import { useRouter } from "next/navigation"
-import { useRole } from "@/hooks/use-role"
-import { cn } from "@/lib/utils"
 import { normalizeGroupName } from "@/lib/chit-engine"
 
 /**
  * @fileOverview Refined Cycles Registry Dashboard
  * 
  * Provides a structured, professional entry point into the chronological audit system.
- * Includes a targeted safe repair logic specifically for Group B history reconciliation.
  */
 export default function CyclesPage() {
   const router = useRouter()
-  const { isAdmin } = useRole()
   const [mounted, setMounted] = useState(false)
 
   const { chitRounds: rounds, isRoundsLoading: roundsLoading } = useDashboardData()
@@ -27,8 +22,13 @@ export default function CyclesPage() {
   }, [])
 
   // Extract unique group names safely sorted alphabetically
-  const groupNames = Array.from(new Set(rounds.map(r => String(r?.name || "").trim()).filter(Boolean)))
-    .sort((a, b) => normalizeGroupName(a).localeCompare(normalizeGroupName(b)))
+  const groupNames = useMemo(
+    () =>
+      Array.from(new Set(rounds.map((r) => String(r?.name || "").trim()).filter(Boolean))).sort((a, b) =>
+        normalizeGroupName(a).localeCompare(normalizeGroupName(b))
+      ),
+    [rounds]
+  )
 
   if (roundsLoading || !mounted) {
     return (

@@ -106,13 +106,24 @@ export default function HistoryCollectionPage({ params }: { params: Promise<{ gr
 
     const scheme = roundsData.find(r => groupsMatch(r.name, groupName))
 
+    const knownCycleIds = new Set(
+      (Array.isArray(cyclesData) ? cyclesData : [])
+        .filter((c) => groupsMatch(c?.name, groupName))
+        .map((c) => c.id)
+        .filter(Boolean)
+    )
+
     const paymentsByMember = new Map<string, any[]>()
     for (let i = 0; i < paymentsData.length; i++) {
       const p = paymentsData[i]
       if (!p.memberId) continue
       if (!isPaymentSuccess(p, true)) continue
-      const pDate = getPaymentDateStr(p)
-      if (!(pDate && pDate >= startDate && (endDate ? pDate <= endDate : true))) continue
+      if (p.cycleId && knownCycleIds.has(p.cycleId)) {
+        if (p.cycleId !== selectedCycle.id) continue
+      } else {
+        const pDate = getPaymentDateStr(p)
+        if (!(pDate && pDate >= startDate && (endDate ? pDate <= endDate : true))) continue
+      }
       let list = paymentsByMember.get(p.memberId)
       if (!list) {
         list = []
