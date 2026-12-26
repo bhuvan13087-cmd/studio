@@ -462,23 +462,23 @@ export function analyzeGroupCycles(groupName: string, allCycles: any[]): CycleAn
 }
 
 /**
- * Computes total collection amount and payment count for a specific cycle.
- * Attribution order:
+ * Returns all qualifying payment documents for a specific cycle using
+ * cycleId-first attribution:
  *   1. If payment has a valid `cycleId` matching a known cycle in this group,
  *      attribute it exclusively to that `cycleId` (prevents double-counting across
  *      overlapping dates and preserves historical settlements).
  *   2. Otherwise (legacy payments without `cycleId`), fall back to date range
  *      [cycle.startDate, cycle.endDate].
  */
-export function computeGroupCycleCollection(
+export function getGroupCyclePayments(
   groupName: string,
   cycle: any,
   allGroupCycles: any[],
   payments: any[],
   members: any[],
-  strict = true,
-): { totalAmount: number; paymentCount: number } {
-  if (!cycle || !payments || !members) return { totalAmount: 0, paymentCount: 0 };
+  strict = false,
+): any[] {
+  if (!cycle || !payments || !members) return [];
 
   const groupMemberIds = new Set<string>();
   for (let i = 0; i < members.length; i++) {
@@ -493,8 +493,7 @@ export function computeGroupCycleCollection(
     if (allGroupCycles[i]?.id) knownCycleIds.add(allGroupCycles[i].id);
   }
 
-  let totalAmount = 0;
-  let paymentCount = 0;
+  const matched: any[] = [];
   for (let i = 0; i < payments.length; i++) {
     const p = payments[i];
     if (!groupMemberIds.has(p.memberId)) continue;
@@ -502,18 +501,63 @@ export function computeGroupCycleCollection(
 
     if (p.cycleId && knownCycleIds.has(p.cycleId)) {
       if (p.cycleId === cycle.id) {
-        totalAmount += getPaymentAmount(p);
-        paymentCount++;
+        matched.push(p);
       }
       continue;
     }
 
     const pDate = getPaymentDateStr(p);
     if (pDate != null && pDate >= cycle.startDate && (cycle.endDate ? pDate <= cycle.endDate : true)) {
-      totalAmount += getPaymentAmount(p);
-      paymentCount++;
+      matched.push(p);
     }
   }
 
-  return { totalAmount, paymentCount };
+  return matched;
+}
+
+/**
+ * Computes total collection amount and payment count for a specific cycle
+ * from payment records using `getGroupCyclePayments`.
+ */
+export function computeGroupCycleCollection(
+  groupName: string,
+  cycle: any,
+  allGroupCycles: any[],
+  payments: any[],
+  members: any[],
+  strict = false,
+): { totalAmount: number; paymentCount: number } {
+  const matched = getGroupCyclePayments(groupName, cycle, allGroupCycles, payments, members, strict);
+  let totalAmount = 0;
+  for (let i = 0; i < matched.length; i++) {
+    totalAmount += getPaymentAmount(matched[i]);
+  }
+  return { totalAmount, paymentCount: matched.length };
+}
+
+/**
+ * Single source of truth for resolving a cycle's collection amount across all views:
+ *   - Uses the stored atomic `cycle.totalCollection` for completed cycles and
+ *     archived active cycles whose startDate predates the shared real-time payment window.
+ *   - Computes directly from live `payments` via `computeGroupCycleCollection` for
+ *     current active cycles within the real-time window.
+ */
+export function resolveGroupCycleCollection(
+  groupName: string,
+  cycle: any,
+  allGroupCycles: any[],
+  payments: any[],
+  members: any[],
+  earliestPaymentDate?: string,
+  strict = false,
+): number {
+  if (!cycle) return 0;
+  const predatesWindow = Boolean(
+    earliestPaymentDate && cycle.startDate && cycle.startDate < earliestPaymentDate,
+  );
+  if (typeof cycle.totalCollection === 'number' && (cycle.status === 'completed' || predatesWindow)) {
+    return cycle.totalCollection;
+  }
+  return computeGroupCycleCollection(groupName, cycle, allGroupCycles, payments, members, strict)
+    .totalAmount;
 }

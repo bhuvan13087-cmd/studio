@@ -74,7 +74,7 @@ import {
   handlePopupBlur,
   groupsMatch,
   getSortedGroupCycles,
-  computeGroupCycleCollection,
+  resolveGroupCycleCollection,
   normalizeGroupName,
 } from "@/lib/chit-engine"
 
@@ -655,63 +655,25 @@ export default function RoundsPage() {
     const map = new Map<string, number>();
     if (!allCycles || !allPayments || !members || !chitSchemes) return map;
 
-    const activeCycleByGroup = new Map<string, any>();
-    chitSchemes.forEach(group => {
-      const normalised = String(group.name || '').trim().toLowerCase();
-      const activeCycle = findActiveCycle(group.name, allCycles);
-      if (activeCycle) {
-        activeCycleByGroup.set(normalised, activeCycle);
-      }
-    });
-
-    const groupNameByMember = new Map<string, string>();
-    members.forEach(m => {
-      if (m.id && m.chitGroup) {
-        groupNameByMember.set(m.id, String(m.chitGroup).trim().toLowerCase());
-      }
-    });
-
-    chitSchemes.forEach(group => {
-      const normKey = String(group.name || '').trim().toLowerCase();
-      const activeCycle = activeCycleByGroup.get(normKey);
-      if (activeCycle && activeCycle.startDate < earliestPaymentDate && typeof activeCycle.totalCollection === 'number') {
-        map.set(normKey, activeCycle.totalCollection);
-      } else {
+    chitSchemes.forEach((group) => {
+      const normKey = normalizeGroupName(group.name);
+      if (!normKey) return;
+      const groupCycles = getSortedGroupCycles(group.name, allCycles);
+      const activeCycle = findActiveCycle(group.name, groupCycles);
+      if (!activeCycle) {
         map.set(normKey, 0);
-      }
-    });
-
-    const knownCycleIdsByGroup = new Map<string, Set<string>>();
-    allCycles.forEach(c => {
-      if (c.id && c.name) {
-        const normKey = normalizeGroupName(c.name);
-        if (!knownCycleIdsByGroup.has(normKey)) knownCycleIdsByGroup.set(normKey, new Set());
-        knownCycleIdsByGroup.get(normKey)!.add(c.id);
-      }
-    });
-
-    allPayments.forEach(p => {
-      if (!isPaymentSuccess(p)) return;
-      const memberGroup = groupNameByMember.get(p.memberId);
-      if (!memberGroup) return;
-
-      const activeCycle = activeCycleByGroup.get(memberGroup);
-      if (!activeCycle) return;
-      if (activeCycle.startDate < earliestPaymentDate && typeof activeCycle.totalCollection === 'number') return;
-
-      const knownIds = knownCycleIdsByGroup.get(normalizeGroupName(activeCycle.name));
-      if (p.cycleId && knownIds && knownIds.has(p.cycleId)) {
-        if (p.cycleId === activeCycle.id) {
-          map.set(memberGroup, (map.get(memberGroup) || 0) + getPaymentAmount(p));
-        }
         return;
       }
-
-      const pDate = getPaymentDateStr(p);
-      if (pDate != null && pDate >= activeCycle.startDate && (activeCycle.endDate ? pDate <= activeCycle.endDate : true)) {
-        const amt = getPaymentAmount(p);
-        map.set(memberGroup, (map.get(memberGroup) || 0) + amt);
-      }
+      const total = resolveGroupCycleCollection(
+        group.name,
+        activeCycle,
+        groupCycles,
+        allPayments,
+        members,
+        earliestPaymentDate,
+        false,
+      );
+      map.set(normKey, total);
     });
 
     return map;
@@ -868,26 +830,19 @@ export default function RoundsPage() {
   }, [reconciliationGroupCycles]);
 
   const getGroupCycleCollection = (groupName: string, cycle: any) => {
-    if (!cycle) return 0;
-    // Fast 0ms path: completed cycles (and archived active cycles older than the 45-day cache) use stored totalCollection
-    if (
-      typeof cycle.totalCollection === 'number' &&
-      (cycle.status === 'completed' || (cycle.startDate && cycle.startDate < earliestPaymentDate))
-    ) {
-      return cycle.totalCollection;
-    }
-    return computeGroupCycleCollection(
+    return resolveGroupCycleCollection(
       groupName,
       cycle,
       reconciliationGroupCycles,
       walletPaymentsCombined,
       members,
-      true,
-    ).totalAmount;
+      earliestPaymentDate,
+      false,
+    );
   };
 
   const getGroupActiveCycleCollection = (groupName: string) => {
-    const normalised = String(groupName || '').trim().toLowerCase();
+    const normalised = normalizeGroupName(groupName);
     return groupActiveCycleCollections.get(normalised) || 0;
   };
 

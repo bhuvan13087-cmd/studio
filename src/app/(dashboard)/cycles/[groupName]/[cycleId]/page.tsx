@@ -13,7 +13,7 @@ import { collection, query, where } from "firebase/firestore"
 import { useRouter } from "next/navigation"
 import { format, parseISO, startOfDay, isValid, eachDayOfInterval, isAfter, max } from "date-fns"
 import { cn } from "@/lib/utils"
-import { getPaymentAmount, getPaymentDateStr, isPaymentSuccess, groupsMatch } from "@/lib/chit-engine"
+import { getPaymentAmount, getPaymentDateStr, getGroupCyclePayments, getSortedGroupCycles, groupsMatch } from "@/lib/chit-engine"
 import {
   Dialog,
   DialogContent,
@@ -102,26 +102,17 @@ export default function CycleDetailsPage({ params }: { params: Promise<{ groupNa
     const groupMembers = (Array.isArray(membersData) ? membersData : [])
       .filter(m => groupsMatch(m?.chitGroup, groupName))
 
-    const memberIds = new Set(groupMembers.map(m => m.id))
+    const groupCycles = getSortedGroupCycles(groupName, Array.isArray(cyclesData) ? cyclesData : [])
 
-    const knownCycleIds = new Set(
-      (Array.isArray(cyclesData) ? cyclesData : [])
-        .filter((c) => groupsMatch(c?.name, groupName))
-        .map((c) => c.id)
-        .filter(Boolean)
+    // Filter payments strictly within this cycle via single source of truth in chit-engine
+    const cyclePayments = getGroupCyclePayments(
+      groupName,
+      selectedCycle,
+      groupCycles,
+      Array.isArray(paymentsData) ? paymentsData : [],
+      groupMembers,
+      false,
     )
-
-    // Filter payments strictly within this cycle (cycleId-first to prevent double-counting overlapping dates)
-    const cyclePayments = (Array.isArray(paymentsData) ? paymentsData : [])
-      .filter(p => {
-        if (!memberIds.has(p.memberId)) return false
-        if (!isPaymentSuccess(p, false)) return false
-        if (p.cycleId && knownCycleIds.has(p.cycleId)) {
-          return p.cycleId === selectedCycle.id
-        }
-        const recordDate = getPaymentDateStr(p);
-        return recordDate && recordDate >= startDate && (endDate ? recordDate <= endDate : true);
-      })
 
     const totalCollection = cyclePayments.reduce((sum, p) => sum + getPaymentAmount(p), 0)
 
@@ -226,7 +217,7 @@ export default function CycleDetailsPage({ params }: { params: Promise<{ groupNa
       endDate,
       pendingMembersCount
     }
-  }, [selectedCycle, membersData, paymentsData, roundsData, groupName, selectedDate])
+  }, [selectedCycle, cyclesData, membersData, paymentsData, roundsData, groupName, selectedDate])
 
   const handleOpenHistory = (member: any) => {
     setSelectedHistoryMember(member)

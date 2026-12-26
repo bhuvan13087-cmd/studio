@@ -39,6 +39,8 @@ import {
   isPaymentSuccess,
   computeMemberStats,
   normalizeGroupName,
+  getSortedGroupCycles,
+  resolveGroupCycleCollection,
 } from "@/lib/chit-engine"
 
 export default function DashboardPage() {
@@ -54,10 +56,11 @@ export default function DashboardPage() {
     members,
     payments,
     chitRounds: rounds,
+    cycles: allGroupCyclesList,
     activeCycles: allCycles,
+    earliestPaymentDate,
     isCoreDataLoading,
     paymentsByMember,
-    membersById,
     roundsByNorm,
     activeCycleByNorm,
   } = useDashboardData()
@@ -77,19 +80,20 @@ export default function DashboardPage() {
     const now = startOfDay(new Date());
     const todayStr = format(now, 'yyyy-MM-dd')
 
-    // Calculate collectedThisCycle in O(P) using shared maps
-    const collectedThisCycle = payments.reduce((acc, p) => {
-      if (!isPaymentSuccess(p, false)) return acc;
-      const member = membersById.get(p.memberId);
-      if (!member) return acc;
-      const activeCycle = activeCycleByNorm.get(normalizeGroupName(member.chitGroup));
-      if (!activeCycle) return acc;
-      const pDateStr = getPaymentDateStr(p);
-      if (pDateStr && pDateStr >= activeCycle.startDate && (activeCycle.endDate ? pDateStr <= activeCycle.endDate : true)) {
-        return acc + getPaymentAmount(p);
-      }
-      return acc;
-    }, 0);
+    // Calculate collectedThisCycle using single source of truth per active cycle
+    let collectedThisCycle = 0;
+    activeCycleByNorm.forEach((activeCycle, normKey) => {
+      const groupCycles = getSortedGroupCycles(activeCycle.name || normKey, allGroupCyclesList);
+      collectedThisCycle += resolveGroupCycleCollection(
+        activeCycle.name || normKey,
+        activeCycle,
+        groupCycles,
+        payments,
+        members,
+        earliestPaymentDate,
+        false,
+      );
+    });
 
     const collectedToday = payments.reduce((acc, p) => {
       if (!isPaymentSuccess(p, false)) return acc;
@@ -154,7 +158,7 @@ export default function DashboardPage() {
       }), 
       recentPaymentsList: payments.slice(0, 5) 
     }
-  }, [mounted, isCoreDataLoading, members, payments, rounds, allCycles, paymentsByMember, membersById, roundsByNorm, activeCycleByNorm])
+  }, [mounted, isCoreDataLoading, members, payments, rounds, allCycles, allGroupCyclesList, earliestPaymentDate, paymentsByMember, roundsByNorm, activeCycleByNorm])
 
   if (!mounted || !dashboardData) {
     return (
