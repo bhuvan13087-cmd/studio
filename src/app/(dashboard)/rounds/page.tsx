@@ -104,7 +104,7 @@ const getInitials = (name: string) => {
 };
 
 
-function GroupCycleControl({ group, latestCycle }: { group: any, latestCycle: any }) {
+function GroupCycleControl({ group, latestCycle, activeCycle }: { group: any, latestCycle: any, activeCycle?: any }) {
   const [startDate, setStartDate] = useState("")
   const [endDate, setEndDate] = useState("")
   const [isOpen, setIsOpen] = useState(false)
@@ -114,14 +114,43 @@ function GroupCycleControl({ group, latestCycle }: { group: any, latestCycle: an
   const { user } = useUser()
   const { toast } = useToast()
 
+  const activePeriod = activeCycle || (latestCycle?.status === 'active' ? latestCycle : null);
+  const isCycleOngoing = Boolean(
+    activePeriod?.endDate &&
+    isValid(parseISO(activePeriod.endDate)) &&
+    !isAfter(startOfDay(new Date()), startOfDay(parseISO(activePeriod.endDate)))
+  );
+
   const nextCycleNumber = latestCycle ? (Number(latestCycle.cycleNumber) || 0) + 1 : 1;
+  const displayGroupName = "Group " + String(group?.name || "").replace(/group/gi, '').trim();
+
+  const durationDays = useMemo(() => {
+    if (!startDate || !endDate || endDate < startDate) return 0;
+    try {
+      return differenceInDays(parseISO(endDate), parseISO(startDate)) + 1;
+    } catch {
+      return 0;
+    }
+  }, [startDate, endDate]);
+
+  const dateValidationError = useMemo(() => {
+    if (!startDate || !endDate) return "Please select both start and end dates.";
+    if (endDate < startDate) return "End date must be on or after the start date.";
+    if (latestCycle?.startDate && startDate <= latestCycle.startDate) {
+      return `Start date must be after Cycle ${latestCycle.cycleNumber || ''} (${format(parseISO(latestCycle.startDate), 'dd MMM yyyy')}).`;
+    }
+    if (latestCycle?.endDate && startDate <= latestCycle.endDate) {
+      return `Start date must be after Cycle ${latestCycle.cycleNumber || ''} ends (${format(parseISO(latestCycle.endDate), 'dd MMM yyyy')}).`;
+    }
+    return null;
+  }, [startDate, endDate, latestCycle]);
 
   useEffect(() => {
     if (isOpen) {
       if (latestCycle) {
         const prevStart = parseISO(latestCycle.startDate);
         const prevEnd = latestCycle.endDate ? parseISO(latestCycle.endDate) : parseISO(latestCycle.startDate);
-        const duration = differenceInDays(prevEnd, prevStart);
+        const duration = Math.max(0, differenceInDays(prevEnd, prevStart));
 
         // nextStartDate = latestEndDate + 1 day (Rule 1)
         const nextStart = latestCycle.endDate ? addDays(parseISO(latestCycle.endDate), 1) : new Date();
@@ -148,6 +177,9 @@ function GroupCycleControl({ group, latestCycle }: { group: any, latestCycle: an
       if (!group?.name || !String(group.name).trim()) {
         throw new Error("Group name is missing.");
       }
+      if (isCycleOngoing) {
+        throw new Error(`Cycle ${activePeriod.cycleNumber || nextCycleNumber - 1} is active until ${format(parseISO(activePeriod.endDate), 'dd MMM yyyy')}. You can launch Cycle ${nextCycleNumber} after it ends.`);
+      }
       if (!startDate || !endDate || endDate < startDate) {
         throw new Error("End date must be on or after the start date.");
       }
@@ -167,6 +199,17 @@ function GroupCycleControl({ group, latestCycle }: { group: any, latestCycle: an
 
       const groupCycles = Array.from(mergedMap.values());
       groupCycles.sort((a, b) => (Number(a.cycleNumber) || 0) - (Number(b.cycleNumber) || 0));
+
+      const runningActive = groupCycles.find(
+        (c) =>
+          c.status === 'active' &&
+          c.endDate &&
+          isValid(parseISO(c.endDate)) &&
+          !isAfter(startOfDay(new Date()), startOfDay(parseISO(c.endDate)))
+      );
+      if (runningActive) {
+        throw new Error(`Cycle ${runningActive.cycleNumber || ''} is still active until ${format(parseISO(runningActive.endDate), 'dd MMM yyyy')}. Please wait until it finishes.`);
+      }
 
       const latestExisting = groupCycles[groupCycles.length - 1];
       if (latestExisting) {
@@ -308,56 +351,136 @@ function GroupCycleControl({ group, latestCycle }: { group: any, latestCycle: an
     }
   };
 
+  const disabledTooltip = isCycleOngoing && activePeriod?.endDate
+    ? `Available after Cycle ${activePeriod.cycleNumber || nextCycleNumber - 1} ends on ${format(parseISO(activePeriod.endDate), 'dd MMM yyyy')}`
+    : `Launch Cycle ${nextCycleNumber}`;
+
   return (
-    <Dialog open={isOpen} onOpenChange={(open) => { if(!open) document.body.style.pointerEvents = 'auto'; setIsOpen(open); }}>
+    <Dialog
+      open={isOpen}
+      onOpenChange={(open) => {
+        if (open && isCycleOngoing) return;
+        if (!open) document.body.style.pointerEvents = 'auto';
+        setIsOpen(open);
+      }}
+    >
       <DialogTrigger asChild>
-        <Button variant="ghost" size="icon" className="h-8 w-8 rounded-full transition-colors text-primary/70 hover:text-primary hover:bg-primary/10">
+        <Button
+          variant="ghost"
+          size="icon"
+          disabled={isCycleOngoing}
+          title={disabledTooltip}
+          aria-label={disabledTooltip}
+          className={cn(
+            "h-8 w-8 rounded-full transition-colors",
+            isCycleOngoing
+              ? "text-muted-foreground/30 opacity-40 cursor-not-allowed hover:bg-transparent"
+              : "text-emerald-600 bg-emerald-50 hover:bg-emerald-100 hover:text-emerald-700"
+          )}
+        >
           <CalendarDays className="size-4" />
         </Button>
       </DialogTrigger>
       <DialogContent 
-        className="sm:max-w-[340px]" 
+        className="sm:max-w-[420px] p-0 overflow-hidden rounded-3xl border-none shadow-2xl bg-white" 
         onOpenAutoFocus={(e) => e.preventDefault()}
         onInteractOutside={handlePopupBlur}
         onEscapeKeyDown={handlePopupBlur}
       >
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2 text-base font-headline uppercase tracking-tight text-primary">
-            <TrendingUp className="size-4" />
-            Launch Next Cycle
+        <div className="bg-primary/5 px-6 py-5 border-b border-border/40">
+          <div className="flex items-center gap-2 mb-1.5">
+            <Badge className="bg-primary/10 text-primary border-none text-[10px] font-black uppercase tracking-widest px-2.5 py-0.5">
+              {displayGroupName}
+            </Badge>
+            {latestCycle && (
+              <span className="text-[10px] font-bold text-muted-foreground">
+                Prev: Cycle {latestCycle.cycleNumber || nextCycleNumber - 1} ({latestCycle.endDate ? `ended ${format(parseISO(latestCycle.endDate), 'dd MMM')}` : 'completed'})
+              </span>
+            )}
+          </div>
+          <DialogTitle className="flex items-center gap-2 text-lg font-headline font-black uppercase tracking-tight text-primary">
+            <TrendingUp className="size-5 text-emerald-600" />
+            Start Cycle {nextCycleNumber}
           </DialogTitle>
-          <DialogDescription className="text-[10px] font-bold uppercase tracking-widest text-muted-foreground/60">
-            Establish the next sequential audit period.
+          <DialogDescription className="text-xs text-muted-foreground mt-0.5">
+            Dates are pre-filled sequentially after the previous cycle.
           </DialogDescription>
-        </DialogHeader>
-
-        <div className="grid gap-4 py-4">
-          <div className="p-4 bg-emerald-50 rounded-2xl border border-dashed border-emerald-200 text-center">
-            <p className="text-[10px] font-black uppercase text-emerald-600/70 mb-1">New Cycle Number</p>
-            <p className="text-2xl font-black text-emerald-700 uppercase tracking-tighter">
-              Cycle {nextCycleNumber}
-            </p>
-          </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1">
-              <Label className="text-[9px] font-black uppercase tracking-widest text-muted-foreground">Start Date</Label>
-              <Input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} className="h-10 text-xs rounded-xl font-bold" />
-            </div>
-            <div className="space-y-1">
-              <Label className="text-[9px] font-black uppercase tracking-widest text-muted-foreground">End Date</Label>
-              <Input type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} className="h-10 text-xs rounded-xl font-bold" />
-            </div>
-          </div>
         </div>
 
-        <DialogFooter>
+        <div className="p-6 space-y-5 bg-white">
+          <div className="p-4 bg-emerald-50/80 rounded-2xl border border-emerald-200/70 flex items-center justify-between">
+            <div>
+              <p className="text-[10px] font-black uppercase tracking-widest text-emerald-700/70">Next Period</p>
+              <p className="text-2xl font-black text-emerald-700 uppercase tracking-tight">
+                Cycle {nextCycleNumber}
+              </p>
+            </div>
+            {durationDays > 0 && (
+              <Badge className="bg-white text-emerald-700 border border-emerald-200 shadow-sm text-xs font-black px-3 py-1">
+                {durationDays} Days
+              </Badge>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="space-y-1.5">
+              <Label className="text-[10px] font-black uppercase tracking-widest text-muted-foreground ml-1">
+                Start Date
+              </Label>
+              <Input
+                type="date"
+                value={startDate}
+                min={latestCycle?.endDate ? format(addDays(parseISO(latestCycle.endDate), 1), 'yyyy-MM-dd') : undefined}
+                onChange={(e) => setStartDate(e.target.value)}
+                className="h-11 px-3 text-sm rounded-xl font-bold bg-muted/20 border-border/60 w-full"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label className="text-[10px] font-black uppercase tracking-widest text-muted-foreground ml-1">
+                End Date
+              </Label>
+              <Input
+                type="date"
+                value={endDate}
+                min={startDate || undefined}
+                onChange={(e) => setEndDate(e.target.value)}
+                className="h-11 px-3 text-sm rounded-xl font-bold bg-muted/20 border-border/60 w-full"
+              />
+            </div>
+          </div>
+
+          {!dateValidationError && startDate && endDate ? (
+            <div className="flex items-center justify-center gap-2 text-xs font-bold text-foreground/75 bg-muted/30 py-2.5 px-4 rounded-xl border border-border/40">
+              <Calendar className="size-3.5 text-primary" />
+              <span>{format(parseISO(startDate), 'dd MMM yyyy')}</span>
+              <span className="text-muted-foreground">→</span>
+              <span>{format(parseISO(endDate), 'dd MMM yyyy')}</span>
+            </div>
+          ) : dateValidationError ? (
+            <div className="flex items-center gap-2 text-xs font-semibold text-destructive bg-destructive/10 py-2.5 px-3 rounded-xl border border-destructive/20">
+              <AlertCircle className="size-4 shrink-0" />
+              <span>{dateValidationError}</span>
+            </div>
+          ) : null}
+        </div>
+
+        <DialogFooter className="p-4 bg-muted/10 border-t border-border/40 flex-row gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => setIsOpen(false)}
+            disabled={isSaving}
+            className="flex-1 h-11 rounded-xl font-bold text-xs uppercase tracking-wider"
+          >
+            Cancel
+          </Button>
           <Button 
             onClick={handleLaunchNewCycle} 
-            disabled={isSaving} 
-            className="w-full font-black uppercase tracking-[0.1em] h-12 rounded-xl active:scale-[0.98] transition-all shadow-md"
+            disabled={isSaving || Boolean(dateValidationError) || isCycleOngoing} 
+            className="flex-[2] font-black uppercase tracking-wider h-11 rounded-xl active:scale-[0.98] transition-all shadow-md bg-emerald-600 hover:bg-emerald-700 text-white"
           >
-            {isSaving ? <Loader2 className="size-3 mr-2 animate-spin" /> : <CheckCircle2 className="size-3 mr-2" />}
-            Launch Period
+            {isSaving ? <Loader2 className="size-4 mr-2 animate-spin" /> : <CheckCircle2 className="size-4 mr-2" />}
+            Start Cycle {nextCycleNumber}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -883,7 +1006,7 @@ export default function RoundsPage() {
                     </DropdownMenuContent>
                   </DropdownMenu>
                   <Button variant="ghost" size="icon" className="h-8 w-8 rounded-full hover:bg-primary/10 text-primary/70 hover:text-primary transition-colors" onClick={() => { setActivePopupGroupName(group.name); setSelectedReconciliationCycleId(activeCycle?.id || null); setIsCollectionPopupOpen(true); }}><Wallet className="size-4" /></Button>
-                  <GroupCycleControl group={group} latestCycle={latestCycle} />
+                  <GroupCycleControl group={group} latestCycle={latestCycle} activeCycle={activeCycle} />
                 </div>
                 <CardHeader className="p-5 pb-3 space-y-1.5 border-b border-border/40">
                   <div className="flex items-center gap-2">
