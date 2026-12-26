@@ -12,7 +12,13 @@ import { format, addDays, parseISO, isValid } from 'date-fns';
 
 export const dynamic = 'force-dynamic';
 
-export async function GET() {
+export async function GET(request: Request) {
+  const expectedSecret = process.env.ADMIN_API_SECRET || process.env.CRON_SECRET;
+  const authHeader = request.headers.get('authorization');
+  if (!expectedSecret || authHeader !== `Bearer ${expectedSecret}`) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  }
+
   const db = getAdminDb();
   
   try {

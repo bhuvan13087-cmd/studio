@@ -3,11 +3,11 @@
 
 import { useState, useEffect } from "react"
 import { Loader2, FolderKanban, ChevronRight, History, ShieldCheck, Database, CalendarSearch } from "lucide-react"
-import { useFirestore, useCollection, useMemoFirebase, useUser } from "@/firebase"
-import { collection, query, orderBy, getDocs, doc, getDoc, setDoc, addDoc, serverTimestamp, where } from "firebase/firestore"
+import { useDashboardData } from "@/firebase"
 import { useRouter } from "next/navigation"
 import { useRole } from "@/hooks/use-role"
 import { cn } from "@/lib/utils"
+import { normalizeGroupName } from "@/lib/chit-engine"
 
 /**
  * @fileOverview Refined Cycles Registry Dashboard
@@ -17,23 +17,18 @@ import { cn } from "@/lib/utils"
  */
 export default function CyclesPage() {
   const router = useRouter()
-  const db = useFirestore()
-  const { user } = useUser()
   const { isAdmin } = useRole()
   const [mounted, setMounted] = useState(false)
 
-  // Fetch schemes to get unique group names
-  const roundsQuery = useMemoFirebase(() => query(collection(db, 'chitRounds'), orderBy('name', 'asc')), [db])
-  const { data: rounds, isLoading: roundsLoading } = useCollection(roundsQuery)
+  const { chitRounds: rounds, isRoundsLoading: roundsLoading } = useDashboardData()
 
   useEffect(() => {
     setMounted(true)
   }, [])
 
-
-
-  // Extract unique group names safely
-  const groupNames = Array.from(new Set((rounds || []).map(r => String(r?.name || "").trim()).filter(Boolean)))
+  // Extract unique group names safely sorted alphabetically
+  const groupNames = Array.from(new Set(rounds.map(r => String(r?.name || "").trim()).filter(Boolean)))
+    .sort((a, b) => normalizeGroupName(a).localeCompare(normalizeGroupName(b)))
 
   if (roundsLoading || !mounted) {
     return (

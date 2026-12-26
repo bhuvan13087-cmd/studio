@@ -57,8 +57,8 @@ import { Badge } from "@/components/ui/badge"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { Calendar as CalendarPicker } from "@/components/ui/calendar"
 import { useToast } from "@/hooks/use-toast"
-import { useFirestore, useCollection, useMemoFirebase, useUser } from "@/firebase"
-import { collection, query, doc, serverTimestamp, orderBy, writeBatch, updateDoc, deleteDoc, addDoc, getDocs, getDoc, where, setDoc, runTransaction, increment, limit } from "firebase/firestore"
+import { useFirestore, useUser, useDashboardData } from "@/firebase"
+import { collection, query, doc, serverTimestamp, writeBatch, updateDoc, deleteDoc, addDoc, getDocs, getDoc, where, increment } from "firebase/firestore"
 import { useRole } from "@/hooks/use-role"
 import { format, parseISO, isSameMonth, eachDayOfInterval, isBefore, isAfter, startOfDay, endOfDay, differenceInDays, addDays, max, isValid, subDays } from "date-fns"
 import { cn, withTimeout } from "@/lib/utils"
@@ -72,6 +72,7 @@ import {
   computeMemberStats,
   computeTotalPaidInActiveCycle,
   handlePopupBlur,
+  groupsMatch,
 } from "@/lib/chit-engine"
 
 const INITIAL_CHIT_STATE = { 
@@ -144,10 +145,11 @@ function GroupCycleControl({ group, latestCycle }: { group: any, latestCycle: an
     document.body.style.pointerEvents = 'none';
 
     try {
-      const cleanGroupName = String(group.name || "").trim().toUpperCase();
-      const allowedGroups = ["A GROUP", "B GROUP", "C GROUP", "H GROUP", "D GROUP"];
-      if (!allowedGroups.includes(cleanGroupName)) {
-        throw new Error(`Group "${group.name}" is not supported for cycle launch.`);
+      if (!group?.name || !String(group.name).trim()) {
+        throw new Error("Group name is missing.");
+      }
+      if (!startDate || !endDate || endDate < startDate) {
+        throw new Error("End date must be on or after the start date.");
       }
 
       // 1. Fetch cycles matching groupId and cycles matching name (for historical compatibility)
@@ -165,6 +167,16 @@ function GroupCycleControl({ group, latestCycle }: { group: any, latestCycle: an
 
       const groupCycles = Array.from(mergedMap.values());
       groupCycles.sort((a, b) => (Number(a.cycleNumber) || 0) - (Number(b.cycleNumber) || 0));
+
+      const latestExisting = groupCycles[groupCycles.length - 1];
+      if (latestExisting) {
+        if (latestExisting.startDate && startDate <= latestExisting.startDate) {
+          throw new Error(`Start date must be after Cycle ${latestExisting.cycleNumber || groupCycles.length} (${latestExisting.startDate}).`);
+        }
+        if (latestExisting.endDate && startDate <= latestExisting.endDate) {
+          throw new Error(`Start date must be after the previous cycle ends (${latestExisting.endDate}).`);
+        }
+      }
 
       const preCommitCount = groupCycles.length;
       const preActiveCycles = groupCycles.filter(c => c.status === 'active');
@@ -392,27 +404,18 @@ export default function RoundsPage() {
   const { user } = useUser()
   const { isAdmin, isLoading: isRoleLoading } = useRole()
 
-  // Fixed 120-day window — stable, never changes, eliminates double Firestore subscription
-  const earliestPaymentDate = useMemo(() => format(subDays(new Date(), 120), 'yyyy-MM-dd'), []);
+  const {
+    chitRounds: chitSchemes,
+    members,
+    cycles: allCycles,
+    payments: allPayments,
+    earliestPaymentDate,
+    isCoreDataLoading,
+    paymentsByMember,
+  } = useDashboardData();
 
-  const roundsQuery = useMemoFirebase(() => query(collection(db, 'chitRounds'), orderBy('createdAt', 'desc')), [db]);
-  const { data: roundsData, isLoading: isRoundsLoading } = useCollection(roundsQuery);
-  const chitSchemes = roundsData || [];
-
-  const membersQuery = useMemoFirebase(() => collection(db, 'members'), [db]);
-  const { data: members } = useCollection(membersQuery);
-
-  const paymentsQuery = useMemoFirebase(() => query(
-    collection(db, 'payments'),
-    where('paymentDate', '>=', earliestPaymentDate)
-  ), [db, earliestPaymentDate]);
-  const { data: allPayments } = useCollection(paymentsQuery);
-
-  const cyclesQuery = useMemoFirebase(() => query(
-    collection(db, 'cycles'),
-    where('status', '==', 'active')
-  ), [db]);
-  const { data: allCycles } = useCollection(cyclesQuery);
+  const [walletOlderPayments, setWalletOlderPayments] = useState<any[]>([])
+  const [isWalletLoadingOlder, setIsWalletLoadingOlder] = useState(false)
 
   useEffect(() => { setMounted(true) }, [])
 
@@ -426,24 +429,12 @@ export default function RoundsPage() {
 
   const membersWithCalculatedStats = useMemo(() => {
     if (!members || !allPayments || !chitSchemes) return [];
-    
-    // Group payments by memberId to optimize performance to O(M+P)
-    const paymentsByMember = new Map<string, any[]>();
-    allPayments.forEach(p => {
-      if (p.memberId) {
-        if (!paymentsByMember.has(p.memberId)) {
-          paymentsByMember.set(p.memberId, []);
-        }
-        paymentsByMember.get(p.memberId)!.push(p);
-      }
-    });
-
     return members.map((m) => {
       const memberPayments = paymentsByMember.get(m.id) || [];
       const stats = computeMemberStats(m, memberPayments, allCycles || [], chitSchemes);
       return { ...m, ...stats };
     });
-  }, [members, allPayments, chitSchemes, allCycles]);
+  }, [members, allPayments, chitSchemes, allCycles, paymentsByMember]);
 
   const currentRound = useMemo(() => chitSchemes.find(r => r.id === selectedChitId), [chitSchemes, selectedChitId])
   const assignedMembers = useMemo(() => membersWithCalculatedStats.filter(m => m.status !== 'inactive' && String(m.chitGroup).trim().toLowerCase() === String(currentRound?.name).trim().toLowerCase()), [membersWithCalculatedStats, currentRound])
@@ -452,23 +443,13 @@ export default function RoundsPage() {
     const map = new Map<string, number>();
     if (!allPayments || !members || !allCycles) return map;
 
-    const paymentsByMember = new Map<string, any[]>();
-    allPayments.forEach(p => {
-      if (p.memberId) {
-        if (!paymentsByMember.has(p.memberId)) {
-          paymentsByMember.set(p.memberId, []);
-        }
-        paymentsByMember.get(p.memberId)!.push(p);
-      }
-    });
-
     members.forEach((m) => {
       const memberPayments = paymentsByMember.get(m.id) || [];
       const total = computeTotalPaidInActiveCycle(m.id, m.chitGroup, memberPayments, allCycles);
       if (total > 0) map.set(m.id, total);
     });
     return map;
-  }, [allPayments, members, allCycles]);
+  }, [allPayments, members, allCycles, paymentsByMember]);
 
   const groupActiveCycleCollections = useMemo(() => {
     const map = new Map<string, number>();
@@ -640,11 +621,15 @@ export default function RoundsPage() {
     return pendingMembersForGroup.reduce((sum, m) => sum + m.calculatedPendingAmount, 0);
   }, [pendingMembersForGroup]);
 
+  const walletPaymentsCombined = useMemo(() => {
+    if (!walletOlderPayments.length) return allPayments;
+    return [...allPayments, ...walletOlderPayments];
+  }, [allPayments, walletOlderPayments]);
+
   const getGroupCycleCollection = (groupName: string, cycle: any) => {
-    if (!cycle || !allPayments || !members) return 0;
-    const normalised = String(groupName || '').trim().toLowerCase();
-    const groupMemberIds = new Set(members.filter(m => String(m.chitGroup || '').trim().toLowerCase() === normalised).map(m => m.id));
-    return allPayments
+    if (!cycle || !walletPaymentsCombined || !members) return 0;
+    const groupMemberIds = new Set(members.filter(m => groupsMatch(m.chitGroup, groupName)).map(m => m.id));
+    return walletPaymentsCombined
       .filter(p => {
         if (!groupMemberIds.has(p.memberId)) return false;
         if (!isPaymentSuccess(p)) return false;
@@ -661,30 +646,56 @@ export default function RoundsPage() {
 
   const reconciliationCycles = useMemo(() => {
     if (!activePopupGroupName || !allCycles) return [];
-    const filtered = allCycles.filter((c) => {
-      const cNameClean = String(c?.name || "").replace(/group/gi, '').trim().toLowerCase();
-      const targetClean = String(activePopupGroupName).replace(/group/gi, '').trim().toLowerCase();
-      return cNameClean === targetClean;
+    const filtered = allCycles.filter((c) => groupsMatch(c?.name, activePopupGroupName));
+
+    // Deduplicate only by document ID so no cycle is hidden
+    const byId = new Map<string, any>();
+    filtered.forEach((c) => {
+      if (c?.id) byId.set(c.id, c);
     });
 
-    const uniqueMap = new Map<string, any>()
-    filtered.forEach((c) => {
-      const start = String(c?.startDate || "-")
-      const existing = uniqueMap.get(start)
-      if (!existing || (c.status === 'active' && existing.status !== 'active')) {
-        uniqueMap.set(start, c)
-      }
-    })
+    const sorted = Array.from(byId.values()).sort((a, b) => {
+      const numA = Number(a?.cycleNumber) || 0;
+      const numB = Number(b?.cycleNumber) || 0;
+      if (numA > 0 && numB > 0 && numA !== numB) return numA - numB;
+      return String(a?.startDate || "").localeCompare(String(b?.startDate || ""));
+    });
 
-    const sortedUnique = Array.from(uniqueMap.values()).sort((a, b) => 
-      (String(a.startDate || "")).localeCompare(String(b.startDate || ""))
-    );
-    
-    return sortedUnique.map((c, i) => ({
+    return sorted.map((c, i) => ({
       ...c,
-      displayLabel: `Cycle ${i + 1}`
+      displayLabel: `Cycle ${Number(c.cycleNumber) || (i + 1)}`
     })).reverse();
   }, [activePopupGroupName, allCycles]);
+
+  useEffect(() => {
+    if (!isCollectionPopupOpen || !activePopupGroupName || !reconciliationCycles.length) return;
+    const starts = reconciliationCycles.map((c) => c.startDate).filter(Boolean).sort();
+    const oldestStart = starts[0];
+    if (!oldestStart || oldestStart >= earliestPaymentDate || walletOlderPayments.length > 0) return;
+
+    let cancelled = false;
+    setIsWalletLoadingOlder(true);
+    getDocs(
+      query(
+        collection(db, 'payments'),
+        where('paymentDate', '>=', oldestStart),
+        where('paymentDate', '<', earliestPaymentDate),
+      ),
+    )
+      .then((snap) => {
+        if (!cancelled) {
+          setWalletOlderPayments(snap.docs.map((d) => ({ ...d.data(), id: d.id })));
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setIsWalletLoadingOlder(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isCollectionPopupOpen, activePopupGroupName, reconciliationCycles, earliestPaymentDate, db, walletOlderPayments.length]);
 
   const groupCyclesForActive = (allCycles || []).filter(c => {
     const cNameClean = String(c?.name || "").replace(/group/gi, '').trim().toLowerCase();
@@ -815,9 +826,9 @@ export default function RoundsPage() {
     } catch (e: any) { toast({ variant: "destructive", title: "Error", description: e.message || "Failed to update profile." }); } finally { setIsActionPending(false); }
   }
 
-  // Show skeleton cards while rounds load — don't block on payments/members/role
+  // Show skeleton cards until core shared data is ready — avoids flashing 0s
   if (!mounted) return (<div className="flex h-[60vh] items-center justify-center"><Loader2 className="size-8 animate-spin text-primary" /></div>)
-  if (isRoundsLoading) return (
+  if (isCoreDataLoading) return (
     <div className="space-y-8 animate-in fade-in duration-300">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="space-y-1.5"><div className="h-8 w-48 bg-muted rounded-lg animate-pulse" /><div className="h-4 w-64 bg-muted rounded animate-pulse mt-1" /></div>
@@ -925,8 +936,13 @@ export default function RoundsPage() {
                 </div>
 
                 <div className="p-4 overflow-y-auto custom-scrollbar flex-1 bg-white space-y-3">
+                  {isWalletLoadingOlder && (
+                    <div className="flex items-center justify-center gap-2 text-[10px] font-bold uppercase tracking-widest text-muted-foreground py-1">
+                      <Loader2 className="size-3 animate-spin" /> Loading older cycle totals...
+                    </div>
+                  )}
                   {reconciliationCycles.length > 0 ? (
-                    [...reconciliationCycles].reverse().map((c) => {
+                    reconciliationCycles.map((c) => {
                       const totalAmount = getGroupCycleCollection(activePopupGroupName, c);
                       return (
                         <div key={c.id} className="p-4 rounded-2xl bg-muted/25 border border-border/40 hover:bg-muted/40 transition-all flex flex-col justify-between gap-3 relative overflow-hidden group shadow-sm">

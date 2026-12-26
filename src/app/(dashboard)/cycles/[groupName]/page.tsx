@@ -2,13 +2,14 @@
 "use client"
 
 import * as React from "react"
-import { Loader2, ChevronLeft, History, Pencil, Save, ShieldCheck, Archive, Eye } from "lucide-react"
+import { Loader2, ChevronLeft, History, Pencil, Save, ShieldCheck, Archive, Eye, AlertTriangle } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import { useFirestore, useCollection, useMemoFirebase, useUser } from "@/firebase"
-import { collection, query, orderBy, doc, where, getDocs, writeBatch } from "firebase/firestore"
+import { useFirestore, useUser, useDashboardData } from "@/firebase"
+import { doc, writeBatch } from "firebase/firestore"
 import { useRouter } from "next/navigation"
 import { format, parseISO, subDays } from "date-fns"
 import { cn, withTimeout } from "@/lib/utils"
+import { groupsMatch } from "@/lib/chit-engine"
 import {
   Dialog,
   DialogContent,
@@ -46,40 +47,75 @@ export default function GroupCyclesPage({ params }: { params: Promise<{ groupNam
   const [isActionPending, setIsActionPending] = React.useState(false)
   const [editingCycle, setEditingCycle] = React.useState<{id: string, startDate: string, endDate: string, status?: string} | null>(null)
 
-  const cyclesQuery = useMemoFirebase(() => query(collection(db, 'cycles'), orderBy('startDate', 'desc')), [db])
-  const { data: allCycles, isLoading } = useCollection(cyclesQuery)
+  const { cycles: allCycles, isCyclesLoading: isLoading } = useDashboardData()
 
-  const { activeCycles, pastCycles } = React.useMemo(() => {
-    if (!Array.isArray(allCycles)) return { activeCycles: [], pastCycles: [] }
-    
-    const filtered = allCycles.filter((c) => {
-      const mGroup = String(c?.name || "").trim().toLowerCase();
-      const gName = groupName.toLowerCase();
-      const gNameClean = groupName.replace(/Group/gi, '').trim().toLowerCase();
-      return (mGroup === gName || mGroup === gNameClean);
-    });
+  const { activeCycles, pastCycles, anomalies } = React.useMemo(() => {
+    if (!Array.isArray(allCycles)) return { activeCycles: [], pastCycles: [], anomalies: [] as string[] }
 
-    const uniqueMap = new Map<string, any>()
+    const filtered = allCycles.filter((c) => groupsMatch(c?.name, groupName))
+
+    // Deduplicate ONLY by document ID so cycles sharing a startDate are never hidden
+    const byId = new Map<string, any>()
     filtered.forEach((c) => {
-      const start = String(c?.startDate || "-")
-      const existing = uniqueMap.get(start)
-      if (!existing || (c.status === 'active' && existing.status !== 'active')) {
-        uniqueMap.set(start, c)
+      if (c?.id) byId.set(c.id, c)
+    })
+
+    // Sort strictly by cycleNumber ascending, with startDate & createdAt as tie-breakers
+    const sorted = Array.from(byId.values()).sort((a, b) => {
+      const numA = Number(a?.cycleNumber) || 0
+      const numB = Number(b?.cycleNumber) || 0
+      if (numA > 0 && numB > 0 && numA !== numB) return numA - numB
+      const startCmp = String(a?.startDate || '').localeCompare(String(b?.startDate || ''))
+      if (startCmp !== 0) return startCmp
+      return String(a?.createdAt || '').localeCompare(String(b?.createdAt || ''))
+    })
+
+    const numbered = sorted.map((c, i) => ({
+      ...c,
+      cycleNumber: Number(c.cycleNumber) || (i + 1),
+    }))
+
+    // Detect non-destructive data anomalies for visibility
+    const detectedAnomalies: string[] = []
+    const seenStarts = new Map<string, number[]>()
+    for (let i = 0; i < numbered.length; i++) {
+      const curr = numbered[i]
+      if (curr.startDate) {
+        const list = seenStarts.get(curr.startDate) || []
+        list.push(curr.cycleNumber)
+        seenStarts.set(curr.startDate, list)
+      }
+      if (i > 0) {
+        const prev = numbered[i - 1]
+        if (curr.cycleNumber - prev.cycleNumber > 1) {
+          detectedAnomalies.push(`Missing cycle numbers between Cycle ${prev.cycleNumber} and Cycle ${curr.cycleNumber}.`)
+        }
+        if (curr.startDate && prev.startDate && curr.startDate < prev.startDate) {
+          detectedAnomalies.push(`Cycle ${curr.cycleNumber} start date (${curr.startDate}) is earlier than Cycle ${prev.cycleNumber} (${prev.startDate}).`)
+        } else if (curr.startDate && prev.endDate && curr.startDate <= prev.endDate) {
+          detectedAnomalies.push(`Cycle ${curr.cycleNumber} (${curr.startDate}) overlaps Cycle ${prev.cycleNumber} end (${prev.endDate}).`)
+        }
+      }
+    }
+    seenStarts.forEach((nums, start) => {
+      if (nums.length > 1) {
+        detectedAnomalies.push(`Duplicate start date (${start}) on Cycles ${nums.join(', ')}.`)
       }
     })
 
-    const sortedUnique = Array.from(uniqueMap.values()).sort((a, b) => 
-      String(a.startDate || "").localeCompare(String(b.startDate || ""))
-    );
+    const active = numbered.filter((c) => c.status === 'active')
+    if (active.length > 1) {
+      detectedAnomalies.push(`Multiple active cycles detected (${active.map((c) => `Cycle ${c.cycleNumber}`).join(', ')}).`)
+    }
 
-    const numbered = sortedUnique.map((c, i) => ({
-      ...c,
-      cycleNumber: Number(c.cycleNumber) || (i + 1)
-    }));
+    const activeList = active.length > 0 ? active : (numbered.length > 0 ? [numbered[numbered.length - 1]] : [])
+    const activeIds = new Set(activeList.map((c) => c.id))
+    const pastList = numbered.filter((c) => !activeIds.has(c.id)).reverse()
 
     return {
-      activeCycles: numbered.length > 0 ? [numbered[numbered.length - 1]] : [],
-      pastCycles: numbered.length > 1 ? numbered.slice(0, numbered.length - 1).reverse() : []
+      activeCycles: activeList,
+      pastCycles: pastList,
+      anomalies: detectedAnomalies,
     }
   }, [allCycles, groupName])
 
@@ -129,22 +165,40 @@ export default function GroupCyclesPage({ params }: { params: Promise<{ groupNam
       toast({ variant: "destructive", title: "Update Failed", description: "Cannot modify a completed cycle." });
       return;
     }
+    if (!editingCycle.startDate || !editingCycle.endDate || editingCycle.endDate < editingCycle.startDate) {
+      toast({ variant: "destructive", title: "Invalid Dates", description: "End date must be on or after the start date." });
+      return;
+    }
+
+    const groupCyclesSorted = (allCycles || [])
+      .filter((c) => groupsMatch(c?.name, groupName))
+      .sort((a, b) => (Number(a?.cycleNumber) || 0) - (Number(b?.cycleNumber) || 0));
+
+    const currentIdx = groupCyclesSorted.findIndex(c => c.id === editingCycle.id);
+    const previousCycle = currentIdx > 0 ? groupCyclesSorted[currentIdx - 1] : null;
+
+    if (previousCycle) {
+      if (previousCycle.startDate && editingCycle.startDate <= previousCycle.startDate) {
+        toast({
+          variant: "destructive",
+          title: "Invalid Sequence Date",
+          description: `Start date must be after Cycle ${previousCycle.cycleNumber || currentIdx} (${previousCycle.startDate}).`
+        });
+        return;
+      }
+      if (previousCycle.status === 'completed' && previousCycle.endDate && editingCycle.startDate <= previousCycle.endDate) {
+        toast({
+          variant: "destructive",
+          title: "Cycle Date Overlap",
+          description: `Start date must be after completed Cycle ${previousCycle.cycleNumber || currentIdx} ends (${previousCycle.endDate}).`
+        });
+        return;
+      }
+    }
 
     setIsActionPending(true)
     try {
       const batch = writeBatch(db);
-      
-      const filtered = (allCycles || []).filter((c) => {
-        const mGroup = String(c?.name || "").trim().toLowerCase();
-        const gName = groupName.toLowerCase();
-        const gNameClean = groupName.replace(/Group/gi, '').trim().toLowerCase();
-        return (mGroup === gName || mGroup === gNameClean);
-      });
-      
-      const cycles = [...filtered];
-      
-      // Sort to identify the current sequence
-      cycles.sort((a, b) => b.startDate.localeCompare(a.startDate));
 
       // 1. Directly update the edited cycle
       batch.update(doc(db, 'cycles', editingCycle.id), {
@@ -153,10 +207,7 @@ export default function GroupCyclesPage({ params }: { params: Promise<{ groupNam
         updatedAt: new Date().toISOString()
       });
 
-      // 2. Adjust predecessor for timeline continuity (Rule: P.endDate = C.startDate - 1)
-      const currentIdx = cycles.findIndex(c => c.id === editingCycle.id);
-      const previousCycle = cycles[currentIdx + 1]; // Next in DESC sorted list is chronologically previous
-      
+      // 2. Adjust non-completed predecessor for timeline continuity (Rule: P.endDate = C.startDate - 1)
       if (previousCycle && previousCycle.status !== 'completed') {
         const nextStart = parseISO(editingCycle.startDate);
         const fixedEnd = format(subDays(nextStart, 1), 'yyyy-MM-dd');
@@ -255,6 +306,20 @@ export default function GroupCyclesPage({ params }: { params: Promise<{ groupNam
       </div>
 
       <div className="space-y-8">
+        {anomalies.length > 0 && (
+          <div className="p-4 rounded-2xl border border-amber-200 bg-amber-50/70 text-amber-900 space-y-2">
+            <div className="flex items-center gap-2 text-xs font-black uppercase tracking-wider text-amber-800">
+              <AlertTriangle className="size-4 shrink-0 text-amber-600" />
+              Cycle Sequence Notices (Read-Only)
+            </div>
+            <ul className="list-disc pl-5 space-y-1 text-[11px] font-medium text-amber-800/90">
+              {anomalies.map((msg, idx) => (
+                <li key={idx}>{msg}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+
         <div className="space-y-4">
           <div className="flex items-center gap-2 px-1">
             <ShieldCheck className="size-3 text-emerald-500" />

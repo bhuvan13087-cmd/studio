@@ -3,7 +3,35 @@
 import { firebaseConfig } from '@/firebase/config';
 import { initializeApp, getApps, getApp, FirebaseApp } from 'firebase/app';
 import { getAuth } from 'firebase/auth';
-import { getFirestore } from 'firebase/firestore'
+import {
+  getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  Firestore,
+} from 'firebase/firestore';
+
+let cachedFirestore: Firestore | null = null;
+
+function getOrInitializeFirestore(firebaseApp: FirebaseApp): Firestore {
+  if (cachedFirestore) return cachedFirestore;
+
+  if (typeof window !== 'undefined') {
+    try {
+      cachedFirestore = initializeFirestore(firebaseApp, {
+        localCache: persistentLocalCache({
+          tabManager: persistentMultipleTabManager(),
+        }),
+      });
+      return cachedFirestore;
+    } catch {
+      // Fallback if Firestore was already initialized (e.g. HMR) or IndexedDB is unavailable
+    }
+  }
+
+  cachedFirestore = getFirestore(firebaseApp);
+  return cachedFirestore;
+}
 
 // IMPORTANT: DO NOT MODIFY THIS FUNCTION
 export function initializeFirebase() {
@@ -36,12 +64,13 @@ export function getSdks(firebaseApp: FirebaseApp) {
   return {
     firebaseApp,
     auth: getAuth(firebaseApp),
-    firestore: getFirestore(firebaseApp)
+    firestore: getOrInitializeFirestore(firebaseApp),
   };
 }
 
 export * from './provider';
 export * from './client-provider';
+export * from './dashboard-data-provider';
 export * from './firestore/use-collection';
 export * from './firestore/use-doc';
 export * from './non-blocking-updates';

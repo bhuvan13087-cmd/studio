@@ -18,17 +18,23 @@
  */
 
 import {
-  format,
   parseISO,
   isValid,
   startOfDay,
   isBefore,
   max,
-  eachDayOfInterval,
   addDays,
   differenceInDays,
   isSameMonth,
 } from 'date-fns';
+
+/** Fast local yyyy-MM-dd formatter (avoids date-fns format() parsing overhead in hot loops). */
+function formatYMD(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
 
 // ---------------------------------------------------------------------------
 // D-1 · Payment Amount
@@ -59,7 +65,7 @@ export function getPaymentDateStr(p: any): string | null {
   if (!raw) return null;
   try {
     const d = raw.toDate ? raw.toDate() : new Date(raw);
-    if (isValid(d)) return format(d, 'yyyy-MM-dd');
+    if (isValid(d)) return formatYMD(d);
   } catch {
     // ignore invalid dates
   }
@@ -81,7 +87,7 @@ export function getCreatedAtDateStr(p: any): string | null {
   if (cAt) {
     try {
       const d = cAt.toDate ? cAt.toDate() : new Date(cAt);
-      if (isValid(d)) return format(d, 'yyyy-MM-dd');
+      if (isValid(d)) return formatYMD(d);
     } catch {
       // ignore
     }
@@ -90,7 +96,7 @@ export function getCreatedAtDateStr(p: any): string | null {
   if (pDt) {
     try {
       const d = pDt.toDate ? pDt.toDate() : new Date(pDt);
-      if (isValid(d)) return format(d, 'yyyy-MM-dd');
+      if (isValid(d)) return formatYMD(d);
     } catch {
       // ignore
     }
@@ -118,20 +124,40 @@ export function isPaymentSuccess(p: any, strict = true): boolean {
 }
 
 // ---------------------------------------------------------------------------
+// Group Name Normalization
+// ---------------------------------------------------------------------------
+
+/**
+ * Normalizes a chit group name for consistent comparisons across pages
+ * (e.g. "A GROUP", "A Group", and "A" all normalize to "a").
+ */
+export function normalizeGroupName(name: string | null | undefined): string {
+  return String(name || '').replace(/group/gi, '').trim().toLowerCase();
+}
+
+/** Returns true if two chit group names refer to the same group. */
+export function groupsMatch(a: string | null | undefined, b: string | null | undefined): boolean {
+  const na = normalizeGroupName(a);
+  const nb = normalizeGroupName(b);
+  return na.length > 0 && na === nb;
+}
+
+// ---------------------------------------------------------------------------
 // D-5 · Active Cycle Lookup
 // ---------------------------------------------------------------------------
 
 /**
  * Finds the active cycle document for a given chit group name.
- * Uses case-insensitive, trimmed string matching for robustness — fixing the
- * bug where dashboard/members/payments/reports used exact string equality
- * while rounds used trimmed+lowercased matching.
+ * Uses case-insensitive, trimmed string matching first, with group-name
+ * normalization fallback ("A" <-> "A GROUP").
  */
 export function findActiveCycle(chitGroup: string, allCycles: any[]): any | undefined {
-  const normalised = String(chitGroup || '').trim().toLowerCase();
-  return allCycles.find(
-    (c) => String(c.name || '').trim().toLowerCase() === normalised && c.status === 'active',
+  const trimmed = String(chitGroup || '').trim().toLowerCase();
+  const exact = allCycles.find(
+    (c) => String(c.name || '').trim().toLowerCase() === trimmed && c.status === 'active',
   );
+  if (exact) return exact;
+  return allCycles.find((c) => groupsMatch(c.name, chitGroup) && c.status === 'active');
 }
 
 // ---------------------------------------------------------------------------
@@ -171,7 +197,7 @@ export function computeMemberStats(
   strict = true,
 ): MemberStats {
   const now = startOfDay(new Date());
-  const todayStr = format(now, 'yyyy-MM-dd');
+  const todayStr = formatYMD(now);
 
   const activeCycle = findActiveCycle(member.chitGroup, allCycles);
 
@@ -195,6 +221,16 @@ export function computeMemberStats(
   let memberStatus: MemberStatus = 'pending';
 
   if (resolvedType === 'Daily') {
+    // Pre-aggregate payments by date string once: O(P_m) instead of O(D * P_m)
+    const paymentsByDate = new Map<string, number>();
+    for (let i = 0; i < mPayments.length; i++) {
+      const p = mPayments[i];
+      const dStr = getPaymentDateStr(p);
+      if (dStr) {
+        paymentsByDate.set(dStr, (paymentsByDate.get(dStr) || 0) + getPaymentAmount(p));
+      }
+    }
+
     if (member.joinDate && member.status !== 'inactive') {
       try {
         const rawJoinDate = parseISO(member.joinDate);
@@ -203,27 +239,31 @@ export function computeMemberStats(
         const cycleEnd = activeCycle.endDate ? parseISO(activeCycle.endDate) : now;
         const effectiveStart = startOfDay(max([rawJoinDate, cycleStart]));
         const effectiveEnd = isBefore(now, cycleEnd) ? now : cycleEnd;
-        if (isBefore(effectiveStart, addDays(effectiveEnd, 1))) {
-          const interval = eachDayOfInterval({ start: effectiveStart, end: effectiveEnd });
-          interval.forEach((day) => {
-            const dStr = format(day, 'yyyy-MM-dd');
-            const dayPaymentSum = mPayments
-              .filter((p) => getPaymentDateStr(p) === dStr)
-              .reduce((acc, p) => acc + getPaymentAmount(p), 0);
-            if (dayPaymentSum < dailyRate) pendingDaysCount++;
-          });
+        if (!isBefore(effectiveEnd, effectiveStart)) {
+          const endStr = formatYMD(effectiveEnd);
+          const cursor = new Date(
+            effectiveStart.getFullYear(),
+            effectiveStart.getMonth(),
+            effectiveStart.getDate(),
+            12,
+            0,
+            0,
+          );
+          while (true) {
+            const dStr = formatYMD(cursor);
+            if (dStr > endStr) break;
+            if ((paymentsByDate.get(dStr) || 0) < dailyRate) {
+              pendingDaysCount++;
+            }
+            cursor.setDate(cursor.getDate() + 1);
+          }
         }
       } catch {
         // ignore date parse errors for malformed joinDate
       }
     }
     // Today's status: did the member meet the daily rate today?
-    memberStatus =
-      mPayments
-        .filter((p) => getPaymentDateStr(p) === todayStr)
-        .reduce((acc, p) => acc + getPaymentAmount(p), 0) >= dailyRate
-        ? 'paid'
-        : 'pending';
+    memberStatus = (paymentsByDate.get(todayStr) || 0) >= dailyRate ? 'paid' : 'pending';
   } else {
     // Monthly scheme
     const hasPaidThisCycle = mPayments.some((p) => {

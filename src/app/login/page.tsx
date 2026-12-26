@@ -1,7 +1,7 @@
 
 "use client"
 
-import { useState } from "react"
+import { useState, useEffect } from "react"
 import { useRouter } from "next/navigation"
 import Image from "next/image"
 import { Loader2, Mail, KeyRound } from "lucide-react"
@@ -10,7 +10,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
 import { useToast } from "@/hooks/use-toast"
-import { useAuth } from "@/firebase"
+import { useAuth, useUser } from "@/firebase"
 import { signInWithEmailAndPassword, signInAnonymously, createUserWithEmailAndPassword } from "firebase/auth"
 
 export default function LoginPage() {
@@ -20,6 +20,17 @@ export default function LoginPage() {
   const router = useRouter()
   const { toast } = useToast()
   const auth = useAuth()
+  const { user, isUserLoading } = useUser()
+
+  useEffect(() => {
+    router.prefetch("/rounds")
+  }, [router])
+
+  useEffect(() => {
+    if (!isUserLoading && user) {
+      router.replace("/rounds")
+    }
+  }, [user, isUserLoading, router])
 
   const handleBypass = async () => {
     setLoading(true)
@@ -29,7 +40,7 @@ export default function LoginPage() {
         title: "Bypass Authorized",
         description: "Logged in anonymously.",
       })
-      router.push("/rounds")
+      router.replace("/rounds")
     } catch (err: any) {
       console.warn("Anonymous sign-in failed, trying email registration/login...", err)
       try {
@@ -38,7 +49,7 @@ export default function LoginPage() {
           title: "Bypass Successful",
           description: "Registered and logged in with devadmin@gmail.com",
         })
-        router.push("/rounds")
+        router.replace("/rounds")
       } catch (err2: any) {
         try {
           await signInWithEmailAndPassword(auth, "devadmin@gmail.com", "Password@123")
@@ -46,7 +57,7 @@ export default function LoginPage() {
             title: "Bypass Successful",
             description: "Logged in with devadmin@gmail.com",
           })
-          router.push("/rounds")
+          router.replace("/rounds")
         } catch (err3: any) {
           toast({
             variant: "destructive",
@@ -69,7 +80,7 @@ export default function LoginPage() {
         title: "Welcome Back",
         description: "Authentication successful. Accessing seat reservations...",
       })
-      router.push("/rounds")
+      router.replace("/rounds")
     } catch (error: any) {
       let errorMessage = "Login failed. Please try again"
       

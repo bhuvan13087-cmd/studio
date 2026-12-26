@@ -30,8 +30,8 @@ import {
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Calendar } from "@/components/ui/calendar"
 import { useToast } from "@/hooks/use-toast"
-import { useFirestore, useCollection, useMemoFirebase } from "@/firebase"
-import { collection, query, orderBy } from "firebase/firestore"
+import { useFirestore, useCollection, useMemoFirebase, useDashboardData } from "@/firebase"
+import { collection, query, where } from "firebase/firestore"
 import { format, parseISO, getMonth, getYear, subDays, isValid, isSameMonth } from "date-fns"
 import { cn } from "@/lib/utils"
 import {
@@ -39,7 +39,7 @@ import {
   getPaymentDateStr,
   getCreatedAtDateStr,
   isPaymentSuccess,
-  findActiveCycle,
+  normalizeGroupName,
 } from "@/lib/chit-engine"
 
 const MONTHS_MASTER = [
@@ -63,43 +63,87 @@ export default function ReportsPage() {
   const { toast } = useToast()
   const db = useFirestore()
 
-  const membersQuery = useMemoFirebase(() => collection(db, 'members'), [db])
-  const { data: members, isLoading: membersLoading } = useCollection(membersQuery)
+  const {
+    members,
+    chitRounds: rounds,
+    activeCycles: allCycles,
+    payments: sharedPayments,
+    earliestPaymentDate: sharedEarliestDate,
+    isCoreDataLoading,
+    roundsByNorm,
+    activeCycleByNorm,
+    paymentsByMember: sharedPaymentsByMember,
+  } = useDashboardData()
 
-  const paymentsQuery = useMemoFirebase(() => query(collection(db, 'payments'), orderBy('paymentDate', 'desc')), [db])
-  const { data: payments, isLoading: paymentsLoading } = useCollection(paymentsQuery)
+  // Expand query ONLY when user selects a historical month/year or date older than shared 120-day window
+  const earliestPaymentDate = useMemo(() => {
+    const selectedMonthStart = format(
+      subDays(new Date(Number(selectedYear), Number(selectedMonth), 1), 7),
+      'yyyy-MM-dd'
+    )
+    const selectedDateWindow = isValid(parseISO(selectedDate))
+      ? format(subDays(parseISO(selectedDate), 2), 'yyyy-MM-dd')
+      : sharedEarliestDate
+    let minDate = sharedEarliestDate
+    if (selectedMonthStart < minDate) minDate = selectedMonthStart
+    if (selectedDateWindow < minDate) minDate = selectedDateWindow
+    return minDate
+  }, [sharedEarliestDate, selectedYear, selectedMonth, selectedDate])
 
-  const roundsQuery = useMemoFirebase(() => query(collection(db, 'chitRounds'), orderBy('createdAt', 'desc')), [db])
-  const { data: rounds, isLoading: roundsLoading } = useCollection(roundsQuery)
+  const needsExtendedPayments = earliestPaymentDate < sharedEarliestDate
 
-  const cyclesQuery = useMemoFirebase(() => query(collection(db, 'cycles'), orderBy('createdAt', 'desc')), [db])
-  const { data: allCycles } = useCollection(cyclesQuery)
+  const extendedPaymentsQuery = useMemoFirebase(() => (
+    needsExtendedPayments
+      ? query(collection(db, 'payments'), where('paymentDate', '>=', earliestPaymentDate))
+      : null
+  ), [db, needsExtendedPayments, earliestPaymentDate])
+  const { data: extendedPayments, isLoading: extendedPaymentsLoading } = useCollection(extendedPaymentsQuery)
+
+  const payments = needsExtendedPayments ? (extendedPayments || []) : sharedPayments
+  const paymentsLoading = needsExtendedPayments ? (extendedPayments === null || extendedPaymentsLoading) : isCoreDataLoading
 
   useEffect(() => { setMounted(true) }, [])
 
 
   const filteredData = useMemo(() => {
-    if (!mounted || !members || !payments || !rounds || !allCycles) return null;
+    if (!mounted || isCoreDataLoading || paymentsLoading) return null;
     
     const focusDate = isValid(parseISO(selectedDate)) ? parseISO(selectedDate) : new Date();
     const focusDateStr = format(focusDate, 'yyyy-MM-dd');
     const yesterday = subDays(focusDate, 1);
     const yesterdayStr = format(yesterday, 'yyyy-MM-dd');
 
+    let paymentsByMember = sharedPaymentsByMember;
+    if (needsExtendedPayments) {
+      paymentsByMember = new Map<string, any[]>();
+      for (let i = 0; i < payments.length; i++) {
+        const p = payments[i];
+        if (p.memberId && isPaymentSuccess(p, false)) {
+          let list = paymentsByMember.get(p.memberId);
+          if (!list) {
+            list = [];
+            paymentsByMember.set(p.memberId, list);
+          }
+          list.push(p);
+        }
+      }
+    }
+
     const targetMembers = members.filter(m => {
       if (m.status === 'inactive') return false;
-      const scheme = rounds.find(r => r.name === m.chitGroup);
+      const scheme = roundsByNorm.get(normalizeGroupName(m.chitGroup));
       const resolvedType = (m.paymentType || scheme?.collectionType || "").toLowerCase();
       return resolvedType === reportType;
     });
     const targetIds = new Set(targetMembers.map(m => m.id));
 
     const checkPending = (m: any, date: Date, dateStr: string) => {
-      const activeCycle = findActiveCycle(m.chitGroup, allCycles || []);
+      const normGroup = normalizeGroupName(m.chitGroup);
+      const activeCycle = activeCycleByNorm.get(normGroup);
       if (!activeCycle || dateStr < activeCycle.startDate || (activeCycle.endDate && dateStr > activeCycle.endDate)) return false;
-      const scheme = (rounds || []).find((r: any) => String(r.name || '').trim().toLowerCase() === String(m.chitGroup || '').trim().toLowerCase());
+      const scheme = roundsByNorm.get(normGroup);
       const resolvedType = (m.paymentType || scheme?.collectionType || "Daily");
-      const mPayments = (payments || []).filter(p => p.memberId === m.id && isPaymentSuccess(p, false));
+      const mPayments = (paymentsByMember.get(m.id) || []).filter(p => isPaymentSuccess(p, false));
       if (resolvedType === 'Daily') {
         return mPayments.filter(p => getPaymentDateStr(p) === dateStr).reduce((acc, p) => acc + getPaymentAmount(p), 0) < (m.monthlyAmount || 800);
       } else {
@@ -111,27 +155,47 @@ export default function ReportsPage() {
       }
     };
 
-    const focusDatePayments = (payments || []).filter(p => {
-      if (!isPaymentSuccess(p, false)) return false;
-      return getCreatedAtDateStr(p) === focusDateStr;
-    });
+    let focusCollection = 0;
+    let focusTxCount = 0;
+    const selectedMonthNum = Number(selectedMonth);
+    const selectedMonthLabel = MONTHS_MASTER.find(m => m.value === selectedMonth)?.label || "";
+    let selectedMonthAmount = 0;
 
-    const collectionDataByMonth = Array.from({ length: 12 }).map((_, i) => {
-      const monthLabel = MONTHS_MASTER.find(m => m.value === i.toString())?.label || "";
-      const monthPayments = (payments || []).filter(p => {
-        if (!isPaymentSuccess(p, false)) return false;
-        const intakeDateStr = getCreatedAtDateStr(p);
-        if (!intakeDateStr) return false;
+    for (let i = 0; i < payments.length; i++) {
+      const p = payments[i];
+      if (!isPaymentSuccess(p, false)) continue;
+      const intakeDateStr = getCreatedAtDateStr(p);
+      if (!intakeDateStr) continue;
+      const amt = getPaymentAmount(p);
+      if (intakeDateStr === focusDateStr) {
+        focusCollection += amt;
+        focusTxCount++;
+      }
+      if (targetIds.has(p.memberId)) {
         const d = parseISO(intakeDateStr);
-        return targetIds.has(p.memberId) && getYear(d).toString() === selectedYear && getMonth(d) === i;
-      });
-      return { month: `${monthLabel} ${selectedYear}`, amount: monthPayments.reduce((acc, p) => acc + getPaymentAmount(p), 0) };
-    }).filter(row => row.month.startsWith(MONTHS_MASTER.find(m => m.value === selectedMonth)?.label || ""));
+        if (getYear(d).toString() === selectedYear && getMonth(d) === selectedMonthNum) {
+          selectedMonthAmount += amt;
+        }
+      }
+    }
 
-    return { collectionData: collectionDataByMonth, unpaidToday: targetMembers.filter(m => checkPending(m, focusDate, focusDateStr)), unpaidYesterday: targetMembers.filter(m => checkPending(m, yesterday, yesterdayStr)), focusStats: { collection: focusDatePayments.reduce((acc, p) => acc + getPaymentAmount(p), 0), txCount: focusDatePayments.length, pendingCount: targetMembers.filter(m => checkPending(m, focusDate, focusDateStr)).length, dateLabel: format(focusDate, 'EEEE, dd MMMM yyyy') } };
-  }, [mounted, reportType, selectedMonth, selectedYear, selectedDate, members, payments, rounds, allCycles]);
+    const unpaidToday = targetMembers.filter(m => checkPending(m, focusDate, focusDateStr));
+    const unpaidYesterday = targetMembers.filter(m => checkPending(m, yesterday, yesterdayStr));
 
-  if (!mounted || membersLoading || paymentsLoading || roundsLoading) return (<div className="flex h-[60vh] items-center justify-center"><Loader2 className="size-8 animate-spin text-primary" /></div>)
+    return {
+      collectionData: selectedMonthLabel ? [{ month: `${selectedMonthLabel} ${selectedYear}`, amount: selectedMonthAmount }] : [],
+      unpaidToday,
+      unpaidYesterday,
+      focusStats: {
+        collection: focusCollection,
+        txCount: focusTxCount,
+        pendingCount: unpaidToday.length,
+        dateLabel: format(focusDate, 'EEEE, dd MMMM yyyy'),
+      },
+    };
+  }, [mounted, isCoreDataLoading, paymentsLoading, needsExtendedPayments, reportType, selectedMonth, selectedYear, selectedDate, members, payments, roundsByNorm, activeCycleByNorm, sharedPaymentsByMember]);
+
+  if (!mounted || isCoreDataLoading || paymentsLoading || !filteredData) return (<div className="flex h-[60vh] items-center justify-center"><Loader2 className="size-8 animate-spin text-primary" /></div>)
 
   return (
     <div className="space-y-6 animate-in fade-in duration-500 pb-10 overflow-x-hidden print:p-0">

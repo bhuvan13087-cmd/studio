@@ -29,17 +29,16 @@ import {
 } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
-import { useFirestore, useCollection, useMemoFirebase } from "@/firebase"
-import { collection, query, orderBy, where } from "firebase/firestore"
-import { format, startOfDay, subDays } from "date-fns"
+import { useDashboardData } from "@/firebase"
+import { format, startOfDay } from "date-fns"
 import { cn } from "@/lib/utils"
 import {
   getPaymentAmount,
   getPaymentDateStr,
   getCreatedAtDateStr,
   isPaymentSuccess,
-  findActiveCycle,
   computeMemberStats,
+  normalizeGroupName,
 } from "@/lib/chit-engine"
 
 export default function DashboardPage() {
@@ -51,28 +50,17 @@ export default function DashboardPage() {
   const [selectedMemberDebt, setSelectedMemberDebt] = useState<any>(null)
   const [isMemberArrearsOpen, setIsMemberArrearsOpen] = useState(false)
   
-  const db = useFirestore()
-
-  // Fixed 120-day window — stable reference, eliminates double Firestore subscription on cycles load
-  const earliestPaymentDate = useMemo(() => format(subDays(new Date(), 120), 'yyyy-MM-dd'), []);
-
-  const membersQuery = useMemoFirebase(() => collection(db, 'members'), [db])
-  const { data: members, isLoading: membersLoading } = useCollection(membersQuery)
-
-  const paymentsQuery = useMemoFirebase(() => query(
-    collection(db, 'payments'),
-    where('paymentDate', '>=', earliestPaymentDate)
-  ), [db, earliestPaymentDate])
-  const { data: payments, isLoading: paymentsLoading } = useCollection(paymentsQuery)
-
-  const roundsQuery = useMemoFirebase(() => query(collection(db, 'chitRounds'), orderBy('createdAt', 'desc')), [db])
-  const { data: rounds, isLoading: roundsLoading } = useCollection(roundsQuery)
-
-  const cyclesQuery = useMemoFirebase(() => query(
-    collection(db, 'cycles'),
-    where('status', '==', 'active')
-  ), [db])
-  const { data: allCycles } = useCollection(cyclesQuery)
+  const {
+    members,
+    payments,
+    chitRounds: rounds,
+    activeCycles: allCycles,
+    isCoreDataLoading,
+    paymentsByMember,
+    membersById,
+    roundsByNorm,
+    activeCycleByNorm,
+  } = useDashboardData()
 
   useEffect(() => { setMounted(true) }, [])
 
@@ -84,40 +72,17 @@ export default function DashboardPage() {
   }, []);
 
   const dashboardData = useMemo(() => {
-    if (!mounted) return null;
+    if (!mounted || isCoreDataLoading) return null;
 
     const now = startOfDay(new Date());
     const todayStr = format(now, 'yyyy-MM-dd')
 
-    // 1. Map members by ID for fast lookup
-    const membersMap = new Map<string, any>();
-    (members || []).forEach(m => membersMap.set(m.id, m));
-
-    // 2. Pre-index active cycles by group name
-    const activeCyclesByGroup = new Map<string, any>();
-    (allCycles || []).forEach(c => {
-      if (c.status === 'active' && c.name) {
-        activeCyclesByGroup.set(String(c.name).trim().toUpperCase(), c);
-      }
-    });
-
-    // 3. Group payments by member ID
-    const paymentsByMember = new Map<string, any[]>();
-    (payments || []).forEach(p => {
-      if (p.memberId) {
-        if (!paymentsByMember.has(p.memberId)) {
-          paymentsByMember.set(p.memberId, []);
-        }
-        paymentsByMember.get(p.memberId)!.push(p);
-      }
-    });
-
-    // 4. Calculate collectedThisCycle in O(P)
-    const collectedThisCycle = (payments || []).reduce((acc, p) => {
+    // Calculate collectedThisCycle in O(P) using shared maps
+    const collectedThisCycle = payments.reduce((acc, p) => {
       if (!isPaymentSuccess(p, false)) return acc;
-      const member = membersMap.get(p.memberId);
+      const member = membersById.get(p.memberId);
       if (!member) return acc;
-      const activeCycle = activeCyclesByGroup.get(String(member.chitGroup || '').trim().toUpperCase());
+      const activeCycle = activeCycleByNorm.get(normalizeGroupName(member.chitGroup));
       if (!activeCycle) return acc;
       const pDateStr = getPaymentDateStr(p);
       if (pDateStr && pDateStr >= activeCycle.startDate && (activeCycle.endDate ? pDateStr <= activeCycle.endDate : true)) {
@@ -126,7 +91,7 @@ export default function DashboardPage() {
       return acc;
     }, 0);
 
-    const collectedToday = (payments || []).reduce((acc, p) => {
+    const collectedToday = payments.reduce((acc, p) => {
       if (!isPaymentSuccess(p, false)) return acc;
       const intakeDate = getCreatedAtDateStr(p);
       if (intakeDate === todayStr) { return acc + getPaymentAmount(p); }
@@ -134,47 +99,79 @@ export default function DashboardPage() {
     }, 0);
 
     // strict=false: dashboard historically counts payments with no status field as paid
-    const membersWithCalculatedStats = (members || []).filter(m => m.status !== 'inactive').map(m => {
+    const membersWithCalculatedStats = members.filter(m => m.status !== 'inactive').map(m => {
       const memberPayments = paymentsByMember.get(m.id) || [];
-      const stats = computeMemberStats(m, memberPayments, allCycles || [], rounds || [], false);
+      const stats = computeMemberStats(m, memberPayments, allCycles, rounds, false);
       return { ...m, ...stats };
     });
 
-    const dailyPendingList = membersWithCalculatedStats.filter(m => {
-      const isPending = m.memberStatus === 'pending';
-      if (!isPending) return false;
-      const mGroupNorm = String(m.chitGroup || '').trim().toUpperCase();
-      const round = (rounds || []).find(r => String(r.name || '').trim().toUpperCase() === mGroupNorm);
-      const collectionType = m.paymentType || round?.collectionType || 'Daily';
-      return collectionType === 'Daily';
-    });
+    const membersByGroup = new Map<string, any[]>();
+    let dailyPendingCount = 0;
+    let monthlyOverdueCount = 0;
 
-    const monthlyOverdueList = membersWithCalculatedStats.filter(m => {
-      const isPending = m.memberStatus === 'pending';
-      if (!isPending) return false;
-      const mGroupNorm = String(m.chitGroup || '').trim().toUpperCase();
-      const round = (rounds || []).find(r => String(r.name || '').trim().toUpperCase() === mGroupNorm);
-      const collectionType = m.paymentType || round?.collectionType || 'Daily';
-      return collectionType === 'Monthly';
-    });
+    for (let i = 0; i < membersWithCalculatedStats.length; i++) {
+      const m = membersWithCalculatedStats[i];
+      const mGroupNorm = normalizeGroupName(m.chitGroup);
+      if (!membersByGroup.has(mGroupNorm)) {
+        membersByGroup.set(mGroupNorm, []);
+      }
+      membersByGroup.get(mGroupNorm)!.push(m);
+
+      if (m.memberStatus === 'pending') {
+        const round = roundsByNorm.get(mGroupNorm);
+        const collectionType = m.paymentType || round?.collectionType || 'Daily';
+        if (collectionType === 'Daily') dailyPendingCount++;
+        else if (collectionType === 'Monthly') monthlyOverdueCount++;
+      }
+    }
+
+    const schemeList = rounds.length > 0
+      ? [...rounds].sort((a, b) => normalizeGroupName(a.name).localeCompare(normalizeGroupName(b.name)))
+      : ['A GROUP', 'B GROUP', 'C GROUP', 'D GROUP', 'H GROUP'].map((name) => ({
+          name,
+          collectionType: 'Daily',
+          monthlyAmount: 800,
+          dueDate: 5,
+        }));
 
     return { 
-      activeMembersCount: members?.filter(m => m.status !== 'inactive').length || 0, 
+      activeMembersCount: membersWithCalculatedStats.length, 
       collectedThisMonth: collectedThisCycle, 
       collectedToday, 
-      dailyPendingCount: dailyPendingList.length, 
-      monthlyOverdueCount: monthlyOverdueList.length, 
-      schemeSummaries: ['A GROUP', 'B GROUP', 'C GROUP', 'D GROUP', 'H GROUP'].map(name => {
-        const normName = name.trim().toUpperCase();
-        const schemeInfo = (rounds || []).find(r => String(r.name || '').trim().toUpperCase() === normName) || { name, collectionType: 'Daily', monthlyAmount: 800, dueDate: 5 };
-        const groupMembers = membersWithCalculatedStats.filter(m => String(m.chitGroup || '').trim().toUpperCase() === normName);
-        return { ...schemeInfo, name: name.replace(' GROUP', ''), totalPendingDays: groupMembers.reduce((acc, m) => acc + m.calculatedPendingDays, 0), memberCount: groupMembers.length, members: groupMembers };
+      dailyPendingCount, 
+      monthlyOverdueCount, 
+      schemeSummaries: schemeList.map(schemeInfo => {
+        const normName = normalizeGroupName(schemeInfo.name);
+        const groupMembers = membersByGroup.get(normName) || [];
+        const shortName = String(schemeInfo.name || '').replace(/group/gi, '').trim();
+        return {
+          ...schemeInfo,
+          name: shortName,
+          totalPendingDays: groupMembers.reduce((acc, m) => acc + m.calculatedPendingDays, 0),
+          memberCount: groupMembers.length,
+          members: groupMembers,
+        };
       }), 
-      recentPaymentsList: (payments || []).slice(0, 5) 
+      recentPaymentsList: payments.slice(0, 5) 
     }
-  }, [mounted, members, payments, rounds, allCycles, membersLoading, paymentsLoading, roundsLoading])
+  }, [mounted, isCoreDataLoading, members, payments, rounds, allCycles, paymentsByMember, membersById, roundsByNorm, activeCycleByNorm])
 
-  if (!mounted || !dashboardData) { return (<div className="flex h-[60vh] items-center justify-center"><Loader2 className="size-8 animate-spin text-primary" /></div>) }
+  if (!mounted || !dashboardData) {
+    return (
+      <div className="space-y-10 animate-in fade-in duration-300 pb-10">
+        <div className="space-y-2">
+          <div className="h-9 w-72 bg-muted rounded-lg animate-pulse" />
+          <div className="h-4 w-56 bg-muted rounded animate-pulse" />
+        </div>
+        <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
+          {[1, 2, 3].map((i) => <div key={i} className="h-36 bg-muted rounded-2xl animate-pulse" />)}
+        </div>
+        <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
+          {[1, 2, 3, 4, 5].map((i) => <div key={i} className="h-32 bg-muted rounded-2xl animate-pulse" />)}
+        </div>
+      </div>
+    )
+  }
 
   const { activeMembersCount, collectedThisMonth, collectedToday, dailyPendingCount, monthlyOverdueCount, schemeSummaries, recentPaymentsList } = dashboardData;
 

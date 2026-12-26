@@ -48,10 +48,10 @@ import { Label } from "@/components/ui/label"
 import { Badge } from "@/components/ui/badge"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { useToast } from "@/hooks/use-toast"
-import { useFirestore, useCollection, useMemoFirebase, useUser } from "@/firebase"
-import { collection, doc, serverTimestamp, query, orderBy, updateDoc, where } from "firebase/firestore"
+import { useFirestore, useUser, useDashboardData } from "@/firebase"
+import { doc, updateDoc } from "firebase/firestore"
 import { useRole } from "@/hooks/use-role"
-import { format, parseISO, subDays } from "date-fns"
+import { format, parseISO } from "date-fns"
 import { createAuditLog } from "@/firebase/logging"
 import { withTimeout } from "@/lib/utils"
 import {
@@ -79,40 +79,15 @@ export default function MembersPage() {
   const { user } = useUser()
   const { isAdmin, isLoading: isRoleLoading } = useRole()
 
-  const [earliestPaymentDate, setEarliestPaymentDate] = useState(() => format(subDays(new Date(), 45), 'yyyy-MM-dd'));
-
-  const membersQuery = useMemoFirebase(() => query(collection(db, 'members'), orderBy('name', 'asc')), [db]);
-  const { data: members, isLoading: isMembersLoading } = useCollection(membersQuery);
-
-  const paymentsQuery = useMemoFirebase(() => query(
-    collection(db, 'payments'),
-    where('paymentDate', '>=', earliestPaymentDate)
-  ), [db, earliestPaymentDate]);
-  const { data: payments } = useCollection(paymentsQuery);
-
-  const chitRoundsQuery = useMemoFirebase(() => query(collection(db, 'chitRounds'), orderBy('createdAt', 'desc')), [db]);
-  const { data: chitRounds } = useCollection(chitRoundsQuery);
-
-  const cyclesQuery = useMemoFirebase(() => query(
-    collection(db, 'cycles'),
-    where('status', '==', 'active')
-  ), [db]);
-  const { data: allCycles } = useCollection(cyclesQuery);
-
-  useEffect(() => {
-    if (allCycles && allCycles.length > 0) {
-      const activeStarts = allCycles
-        .map(c => c.startDate)
-        .filter(Boolean);
-      if (activeStarts.length > 0) {
-        activeStarts.sort();
-        const minStartDate = activeStarts[0];
-        if (minStartDate < earliestPaymentDate) {
-          setEarliestPaymentDate(minStartDate);
-        }
-      }
-    }
-  }, [allCycles, earliestPaymentDate]);
+  const {
+    members,
+    payments,
+    chitRounds,
+    activeCycles: allCycles,
+    isMembersLoading,
+    isCoreDataLoading,
+    paymentsByMember,
+  } = useDashboardData();
 
   // Global UI Interaction Cleanup
   useEffect(() => {
@@ -123,26 +98,15 @@ export default function MembersPage() {
   }, []);
 
   const membersWithCalculatedStats = useMemo(() => {
-    if (!members || !payments || !chitRounds || !allCycles) return [];
-
-    // Group payments by memberId to optimize performance to O(M+P)
-    const paymentsByMember = new Map<string, any[]>();
-    payments.forEach(p => {
-      if (p.memberId) {
-        if (!paymentsByMember.has(p.memberId)) {
-          paymentsByMember.set(p.memberId, []);
-        }
-        paymentsByMember.get(p.memberId)!.push(p);
-      }
-    });
+    if (isCoreDataLoading) return [];
 
     return members.map((m) => {
       const memberPayments = paymentsByMember.get(m.id) || [];
-      const stats = computeMemberStats(m, memberPayments, allCycles || [], chitRounds || []);
-      const totalPaidSum = computeTotalPaidInActiveCycle(m.id, m.chitGroup, memberPayments, allCycles || []);
+      const stats = computeMemberStats(m, memberPayments, allCycles, chitRounds);
+      const totalPaidSum = computeTotalPaidInActiveCycle(m.id, m.chitGroup, memberPayments, allCycles);
       return { ...m, ...stats, totalPaidSum };
     });
-  }, [members, payments, chitRounds, allCycles]);
+  }, [isCoreDataLoading, members, chitRounds, allCycles, paymentsByMember]);
 
   const filteredMembers = useMemo(() => {
     return membersWithCalculatedStats.filter(m => m.status !== "inactive").filter(m => m.name.toLowerCase().includes(searchTerm.toLowerCase()) || m.phone.includes(searchTerm));

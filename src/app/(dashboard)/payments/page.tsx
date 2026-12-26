@@ -48,10 +48,10 @@ import {
 import { Label } from "@/components/ui/label"
 import { useToast } from "@/hooks/use-toast"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
-import { useFirestore, useCollection, useMemoFirebase, useUser } from "@/firebase"
-import { collection, query, doc, serverTimestamp, orderBy, updateDoc, deleteDoc, writeBatch, where, limit } from "firebase/firestore"
+import { useFirestore, useCollection, useMemoFirebase, useUser, useDashboardData } from "@/firebase"
+import { collection, doc, serverTimestamp, writeBatch, increment } from "firebase/firestore"
 import { useRole } from "@/hooks/use-role"
-import { format, parseISO, isValid, subDays } from "date-fns"
+import { format, parseISO, isValid } from "date-fns"
 import { cn, withTimeout } from "@/lib/utils"
 import { createAuditLog } from "@/firebase/logging"
 import {
@@ -59,6 +59,7 @@ import {
   getPaymentDateStr,
   computeTotalPaidInActiveCycle,
   handlePopupBlur,
+  normalizeGroupName,
 } from "@/lib/chit-engine"
 
 const PAGE_SIZE = 50
@@ -92,29 +93,18 @@ export default function PaymentsPage() {
   const { user } = useUser()
   const { isAdmin, isLoading: isRoleLoading } = useRole()
 
-  // Scoped to last 90 days with limit — prevents full-collection scan on every load
-  const ninetyDaysAgo = useMemo(() => format(subDays(new Date(), 90), 'yyyy-MM-dd'), []);
-
-  const paymentsQuery = useMemoFirebase(() => query(
-    collection(db, 'payments'),
-    orderBy('paymentDate', 'desc'),
-    where('paymentDate', '>=', ninetyDaysAgo),
-    limit(300)
-  ), [db, ninetyDaysAgo]);
-  const { data: paymentsData, isLoading: isPaymentsLoading } = useCollection(paymentsQuery);
-  const payments = paymentsData || [];
-
-  const membersQuery = useMemoFirebase(() => query(collection(db, 'members'), orderBy('name', 'asc')), [db]);
-  const { data: membersData, isLoading: isMembersLoading } = useCollection(membersQuery);
-  const members = membersData || [];
-
-  const roundsQuery = useMemoFirebase(() => query(collection(db, 'chitRounds')), [db]);
-  const { data: roundsData } = useCollection(roundsQuery);
-  const rounds = roundsData || [];
-
-  // Only fetch active cycles — no need to stream all historical cycles
-  const cyclesQuery = useMemoFirebase(() => query(collection(db, 'cycles'), where('status', '==', 'active')), [db]);
-  const { data: allCycles } = useCollection(cyclesQuery);
+  const {
+    payments,
+    members,
+    chitRounds: rounds,
+    activeCycles: allCycles,
+    isPaymentsLoading,
+    isMembersLoading,
+    paymentsByMember,
+    membersById,
+    roundsByNorm,
+    activeCycleByNorm,
+  } = useDashboardData();
 
   const heartsQuery = useMemoFirebase(() => collection(db, 'monthLocks'), [db]);
   const { data: monthLocks } = useCollection(heartsQuery);
@@ -126,16 +116,16 @@ export default function PaymentsPage() {
     };
   }, []);
 
-
   const totalPaidByMember = useMemo(() => {
     const map = new Map<string, number>();
     if (!allCycles || !members) return map;
     members.forEach((m) => {
-      const total = computeTotalPaidInActiveCycle(m.id, m.chitGroup, payments, allCycles || [], false);
+      const memberPayments = paymentsByMember.get(m.id) || [];
+      const total = computeTotalPaidInActiveCycle(m.id, m.chitGroup, memberPayments, allCycles || [], false);
       if (total > 0) map.set(m.id, total);
     });
     return map;
-  }, [payments, members, allCycles]);
+  }, [paymentsByMember, members, allCycles]);
 
   const handleModalClose = (setter: (v: boolean) => void, resetter: () => void) => {
     setter(false);
@@ -161,7 +151,7 @@ export default function PaymentsPage() {
         if (oldMember) {
           const diff = newAmount - oldAmount;
           batch.update(doc(db, 'members', oldMember.id), { 
-            totalPaid: (oldMember.totalPaid || 0) + diff 
+            totalPaid: increment(diff)
           });
         }
         await createAuditLog(db, user, `Correction (Wrong Amount): Updated ${paymentToCorrect.memberName} payment from ₹${oldAmount} to ₹${newAmount}`);
@@ -173,7 +163,7 @@ export default function PaymentsPage() {
         batch.delete(originalPaymentRef);
         if (oldMember) {
           batch.update(doc(db, 'members', oldMember.id), { 
-            totalPaid: Math.max(0, (oldMember.totalPaid || 0) - oldAmount) 
+            totalPaid: increment(-oldAmount)
           });
         }
         
@@ -193,7 +183,7 @@ export default function PaymentsPage() {
           createdAt: serverTimestamp()
         });
         batch.update(doc(db, 'members', newMember.id), {
-          totalPaid: (newMember.totalPaid || 0) + oldAmount
+          totalPaid: increment(oldAmount)
         });
         await createAuditLog(db, user, `Correction (Wrong Member): Moved ₹${oldAmount} from ${paymentToCorrect.memberName} to ${newMember.name}`);
       } 
@@ -201,7 +191,7 @@ export default function PaymentsPage() {
         batch.delete(originalPaymentRef);
         if (oldMember) {
           batch.update(doc(db, 'members', oldMember.id), { 
-            totalPaid: Math.max(0, (oldMember.totalPaid || 0) - oldAmount) 
+            totalPaid: increment(-oldAmount)
           });
         }
         await createAuditLog(db, user, `Correction (Duplicate): Deleted ₹${oldAmount} entry for ${paymentToCorrect.memberName}`);
@@ -232,7 +222,7 @@ export default function PaymentsPage() {
       if (member) {
         const memberRef = doc(db, 'members', member.id);
         batch.update(memberRef, {
-          totalPaid: Math.max(0, (member.totalPaid || 0) - getPaymentAmount(paymentToDelete))
+          totalPaid: increment(-getPaymentAmount(paymentToDelete))
         });
       }
       batch.delete(doc(db, 'payments', paymentToDelete.id));
@@ -246,53 +236,49 @@ export default function PaymentsPage() {
 
   const filteredPayments = useMemo(() => {
     if (!allCycles || !members) return [];
-    let list = payments.filter(p => p.status === 'paid' || p.status === 'success' || p.status === 'corrected' || !p.status);
-    
-    list = list.filter(p => {
-      const member = members.find(m => m.id === p.memberId);
+    const searchLower = searchTerm ? searchTerm.toLowerCase() : "";
+    return payments.filter(p => {
+      if (!(p.status === 'paid' || p.status === 'success' || p.status === 'corrected' || !p.status)) return false;
+      const member = membersById.get(p.memberId);
       if (!member) return false;
-      const activeCycle = (allCycles || []).find(c => c.name === member.chitGroup && c.status === 'active');
+      const normGroup = normalizeGroupName(member.chitGroup);
+      const activeCycle = activeCycleByNorm.get(normGroup);
       if (!activeCycle) return false;
       const pDate = getPaymentDateStr(p);
-      return pDate && pDate >= activeCycle.startDate && pDate <= activeCycle.endDate;
+      if (!(pDate && pDate >= activeCycle.startDate && (!activeCycle.endDate || pDate <= activeCycle.endDate))) return false;
+      if (searchLower && !p.memberName?.toLowerCase().includes(searchLower)) return false;
+      if (typeFilter !== "all") {
+        const round = roundsByNorm.get(normGroup);
+        if ((round?.collectionType || "Monthly").toLowerCase() !== typeFilter) return false;
+      }
+      return true;
     });
-
-    if (searchTerm) list = list.filter(p => p.memberName?.toLowerCase().includes(searchTerm.toLowerCase()));
-    if (typeFilter !== "all") {
-      list = list.filter(p => {
-        const member = members.find(m => m.id === p.memberId);
-        const round = rounds.find(r => r.name === member?.chitGroup);
-        return (round?.collectionType || "Monthly").toLowerCase() === typeFilter;
-      });
-    }
-    return list;
-  }, [payments, searchTerm, typeFilter, members, rounds, allCycles]);
+  }, [payments, searchTerm, typeFilter, membersById, roundsByNorm, activeCycleByNorm, allCycles, members]);
 
   const visiblePayments = useMemo(() => filteredPayments.slice(0, historyLimit), [filteredPayments, historyLimit]);
 
   const memberSummaries = useMemo(() => {
     if (!allCycles || !members) return [];
-    const now = new Date();
-    const todayStr = format(now, 'yyyy-MM-dd');
+    const todayStr = format(new Date(), 'yyyy-MM-dd');
+    const searchLower = searchTerm ? searchTerm.toLowerCase() : "";
 
     return members.filter(m => m.status !== 'inactive').filter(m => {
-        const matchesSearch = m.name.toLowerCase().includes(searchTerm.toLowerCase());
-        if (!matchesSearch) return false;
+        if (searchLower && !m.name.toLowerCase().includes(searchLower)) return false;
         if (typeFilter !== "all") {
-          const round = rounds.find(r => r.name === m.chitGroup);
+          const round = roundsByNorm.get(normalizeGroupName(m.chitGroup));
           return (round?.collectionType || "Monthly").toLowerCase() === typeFilter;
         }
         return true;
       })
       .map(member => {
-        const activeCycle = (allCycles || []).find(c => c.name === member.chitGroup && c.status === 'active');
-        const memberPayments = payments.filter(p => p.memberId === member.id);
+        const activeCycle = activeCycleByNorm.get(normalizeGroupName(member.chitGroup));
+        const memberPayments = paymentsByMember.get(member.id) || [];
         
         const amountPaidInCycle = !activeCycle ? 0 : memberPayments
           .filter(p => {
             if (!(p.status === 'paid' || p.status === 'success' || !p.status)) return false;
             const pDate = getPaymentDateStr(p);
-            return pDate && pDate >= activeCycle.startDate && pDate <= activeCycle.endDate;
+            return pDate && pDate >= activeCycle.startDate && (!activeCycle.endDate || pDate <= activeCycle.endDate);
           })
           .reduce((acc, p) => acc + getPaymentAmount(p), 0);
 
@@ -303,7 +289,7 @@ export default function PaymentsPage() {
         
         return { id: member.id, name: member.name, chitName: member.chitGroup || "N/A", totalAmount: member.monthlyAmount || 0, amountPaid: amountPaidInCycle, status: hasPaidToday ? "Paid" : "Unpaid" };
       });
-  }, [members, payments, rounds, searchTerm, typeFilter, allCycles]);
+  }, [members, paymentsByMember, roundsByNorm, activeCycleByNorm, searchTerm, typeFilter, allCycles]);
 
   const visibleSummaries = useMemo(() => memberSummaries.slice(0, summaryLimit), [memberSummaries, summaryLimit]);
 

@@ -8,11 +8,12 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/com
 import { Input } from "@/components/ui/input"
 import { Badge } from "@/components/ui/badge"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { useFirestore, useCollection, useMemoFirebase } from "@/firebase"
-import { collection, query, orderBy } from "firebase/firestore"
+import { useFirestore, useCollection, useMemoFirebase, useDashboardData } from "@/firebase"
+import { collection, query, orderBy, where } from "firebase/firestore"
 import { useRouter } from "next/navigation"
-import { format, parseISO, isWithinInterval, startOfDay, endOfDay, isValid, eachDayOfInterval, isAfter, max } from "date-fns"
+import { format, parseISO, startOfDay, isValid, eachDayOfInterval, isAfter, max } from "date-fns"
 import { cn } from "@/lib/utils"
+import { getPaymentAmount, getPaymentDateStr, isPaymentSuccess, groupsMatch } from "@/lib/chit-engine"
 import {
   Dialog,
   DialogContent,
@@ -45,47 +46,48 @@ export default function CycleDetailsPage({ params }: { params: Promise<{ groupNa
 
   const db = useFirestore()
 
-  // Base Data Fetching
-  const cyclesQuery = useMemoFirebase(() => query(collection(db, 'cycles'), orderBy('startDate', 'desc')), [db])
-  const { data: cyclesData, isLoading: cyclesLoading } = useCollection(cyclesQuery)
-  
-  const membersQuery = useMemoFirebase(() => collection(db, 'members'), [db])
-  const { data: membersData, isLoading: membersLoading } = useCollection(membersQuery)
-
-  const paymentsQuery = useMemoFirebase(() => query(collection(db, 'payments'), orderBy('paymentDate', 'desc')), [db])
-  const { data: paymentsData, isLoading: paymentsLoading } = useCollection(paymentsQuery)
-
-  const roundsQuery = useMemoFirebase(() => query(collection(db, 'chitRounds')), [db])
-  const { data: roundsData } = useCollection(roundsQuery)
+  const {
+    cycles: cyclesData,
+    members: membersData,
+    chitRounds: roundsData,
+    payments: sharedPayments,
+    earliestPaymentDate: sharedEarliestDate,
+    isCyclesLoading: cyclesLoading,
+    isMembersLoading: membersLoading,
+    isPaymentsLoading: sharedPaymentsLoading,
+  } = useDashboardData()
 
   // Find Exact Cycle
   const selectedCycle = React.useMemo(() => {
     const allCycles = Array.isArray(cyclesData) ? cyclesData : []
     return allCycles.find(
       (c) =>
-        (String(c?.name || "").trim().toLowerCase() === groupName.toLowerCase() || 
-         String(c?.name || "").trim().toLowerCase() === groupName.replace(/Group/gi, '').trim().toLowerCase()) &&
+        groupsMatch(c?.name, groupName) &&
         (String(c?.id || "") === cycleId || String(c?.startDate || "") === cycleId)
     )
   }, [cyclesData, groupName, cycleId])
+
+  // Only query Firestore if viewing a historical cycle older than the shared 120-day window
+  const needsHistoricalPayments = !!(selectedCycle?.startDate && selectedCycle.startDate < sharedEarliestDate)
+
+  const historicalPaymentsQuery = useMemoFirebase(() => (
+    needsHistoricalPayments && selectedCycle?.startDate
+      ? query(collection(db, 'payments'), where('paymentDate', '>=', selectedCycle.startDate), orderBy('paymentDate', 'desc'))
+      : null
+  ), [db, needsHistoricalPayments, selectedCycle?.startDate])
+  const { data: historicalPayments, isLoading: historicalPaymentsLoading } = useCollection(historicalPaymentsQuery)
+
+  const paymentsData = needsHistoricalPayments ? historicalPayments : sharedPayments
+  const paymentsLoading = needsHistoricalPayments ? (historicalPayments === null || historicalPaymentsLoading) : sharedPaymentsLoading
 
   const cycleNumber = React.useMemo(() => {
     if (!selectedCycle) return null;
     if (selectedCycle.cycleNumber) return Number(selectedCycle.cycleNumber);
     if (!Array.isArray(cyclesData)) return null;
     const groupCycles = cyclesData
-      .filter(c => {
-        const mGroup = String(c?.name || "").trim().toLowerCase();
-        const gName = groupName.toLowerCase();
-        const gNameClean = groupName.replace(/Group/gi, '').trim().toLowerCase();
-        return (mGroup === gName || mGroup === gNameClean);
-      });
-    
-    // Deduplicate by start date
-    const uniqueStarts = Array.from(new Set(groupCycles.map(c => c.startDate)))
-      .sort((a, b) => a.localeCompare(b));
-    
-    const idx = uniqueStarts.indexOf(selectedCycle.startDate);
+      .filter(c => groupsMatch(c?.name, groupName))
+      .sort((a, b) => String(a.startDate || '').localeCompare(String(b.startDate || '')));
+    const idx = groupCycles.findIndex(c => c.id === selectedCycle.id);
     return idx !== -1 ? idx + 1 : null;
   }, [selectedCycle, cyclesData, groupName]);
 
@@ -96,62 +98,70 @@ export default function CycleDetailsPage({ params }: { params: Promise<{ groupNa
 
     const startDate = selectedCycle.startDate || ""
     const endDate = selectedCycle.endDate || ""
-    const cycleIdInternal = selectedCycle.id
 
-    // Filter members belonging to this group (Case insensitive + Resilient)
     const groupMembers = (Array.isArray(membersData) ? membersData : [])
-      .filter(m => {
-        const mGroup = String(m?.chitGroup || "").trim().toLowerCase();
-        const gName = groupName.toLowerCase();
-        const gNameClean = groupName.replace(/Group/gi, '').trim().toLowerCase();
-        return (mGroup === gName || mGroup === gNameClean);
-      })
+      .filter(m => groupsMatch(m?.chitGroup, groupName))
 
     const memberIds = new Set(groupMembers.map(m => m.id))
 
-    // RESILIENT DATE EXTRACTION
-    const getPDateStr = (p: any) => {
-      if (p.targetDate && typeof p.targetDate === 'string') return p.targetDate.trim();
-      const raw = p.paymentDate || p.createdAt || p.date || p.paidDate;
-      if (!raw) return null;
-      try {
-        const d = raw.toDate ? raw.toDate() : new Date(raw);
-        if (isValid(d)) return format(d, 'yyyy-MM-dd');
-      } catch (e) {}
-      return null;
-    }
-
-    const getPAmount = (p: any) => Number(p.amountPaid || p.amount || 0);
-
-    // Filter payments strictly within this cycle range (inclusive)
+    // Filter payments strictly within this cycle range (inclusive) using chit-engine
     const cyclePayments = (Array.isArray(paymentsData) ? paymentsData : [])
       .filter(p => {
         if (!memberIds.has(p.memberId)) return false
-        if (p.status && !['success', 'paid', 'verified'].includes(p.status.toLowerCase())) return false
-        
-        const recordDate = getPDateStr(p);
+        if (!isPaymentSuccess(p, false)) return false
+        const recordDate = getPaymentDateStr(p);
         return recordDate && recordDate >= startDate && (endDate ? recordDate <= endDate : true);
       })
 
-    const totalCollection = cyclePayments.reduce((sum, p) => sum + getPAmount(p), 0)
+    const totalCollection = cyclePayments.reduce((sum, p) => sum + getPaymentAmount(p), 0)
 
     const filteredPayments = cyclePayments.filter(p => 
-      !selectedDate || getPDateStr(p) === selectedDate
+      !selectedDate || getPaymentDateStr(p) === selectedDate
     )
 
-    const dailyCollection = filteredPayments.reduce((sum, p) => sum + getPAmount(p), 0)
+    const dailyCollection = filteredPayments.reduce((sum, p) => sum + getPaymentAmount(p), 0)
+
+    const cyclePaymentsByMember = new Map<string, any[]>()
+    for (let i = 0; i < cyclePayments.length; i++) {
+      const p = cyclePayments[i]
+      const mId = String(p?.memberId || "")
+      if (mId) {
+        let list = cyclePaymentsByMember.get(mId)
+        if (!list) {
+          list = []
+          cyclePaymentsByMember.set(mId, list)
+        }
+        list.push(p)
+      }
+    }
+
+    const filteredPaymentsByMember = new Map<string, any[]>()
+    for (let i = 0; i < filteredPayments.length; i++) {
+      const p = filteredPayments[i]
+      const mId = String(p?.memberId || "")
+      if (mId) {
+        let list = filteredPaymentsByMember.get(mId)
+        if (!list) {
+          list = []
+          filteredPaymentsByMember.set(mId, list)
+        }
+        list.push(p)
+      }
+    }
+
+    const scheme = (roundsData || []).find(r => 
+      String(r.name).trim().toLowerCase() === groupName.toLowerCase() ||
+      String(r.name).replace(/Group/gi, '').trim().toLowerCase() === groupName.replace(/Group/gi, '').trim().toLowerCase()
+    );
 
     const membersWithStatus = groupMembers.map(m => {
-      const mCyclePayments = cyclePayments.filter(p => String(p?.memberId || "") === String(m?.id || ""))
-      const mFilteredPayments = filteredPayments.filter(p => String(p?.memberId || "") === String(m?.id || ""))
+      const mKey = String(m?.id || "")
+      const mCyclePayments = cyclePaymentsByMember.get(mKey) || []
+      const mFilteredPayments = filteredPaymentsByMember.get(mKey) || []
       
-      const totalAmountInFilter = mFilteredPayments.reduce((sum, p) => sum + getPAmount(p), 0)
-      const totalCycleContribution = mCyclePayments.reduce((sum, p) => sum + getPAmount(p), 0)
+      const totalAmountInFilter = mFilteredPayments.reduce((sum, p) => sum + getPaymentAmount(p), 0)
+      const totalCycleContribution = mCyclePayments.reduce((sum, p) => sum + getPaymentAmount(p), 0)
       
-      const scheme = (roundsData || []).find(r => 
-        String(r.name).trim().toLowerCase() === groupName.toLowerCase() ||
-        String(r.name).replace(/Group/gi, '').trim().toLowerCase() === groupName.replace(/Group/gi, '').trim().toLowerCase()
-      );
       const resolvedType = (m.paymentType || scheme?.collectionType || "Daily");
       const schemeAmt = Number(m.monthlyAmount || scheme?.monthlyAmount || 800);
 
