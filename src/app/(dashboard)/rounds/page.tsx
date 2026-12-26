@@ -351,15 +351,14 @@ function GroupCycleControl({ group, latestCycle, activeCycle }: { group: any, la
     }
   };
 
-  const disabledTooltip = isCycleOngoing && activePeriod?.endDate
-    ? `Available after Cycle ${activePeriod.cycleNumber || nextCycleNumber - 1} ends on ${format(parseISO(activePeriod.endDate), 'dd MMM yyyy')}`
-    : `Launch Cycle ${nextCycleNumber}`;
+  const tooltipLabel = isCycleOngoing && activePeriod?.endDate
+    ? `Preview Cycle ${nextCycleNumber} (Active until ${format(parseISO(activePeriod.endDate), 'dd MMM yyyy')})`
+    : `Start Cycle ${nextCycleNumber}`;
 
   return (
     <Dialog
       open={isOpen}
       onOpenChange={(open) => {
-        if (open && isCycleOngoing) return;
         if (!open) document.body.style.pointerEvents = 'auto';
         setIsOpen(open);
       }}
@@ -368,13 +367,12 @@ function GroupCycleControl({ group, latestCycle, activeCycle }: { group: any, la
         <Button
           variant="ghost"
           size="icon"
-          disabled={isCycleOngoing}
-          title={disabledTooltip}
-          aria-label={disabledTooltip}
+          title={tooltipLabel}
+          aria-label={tooltipLabel}
           className={cn(
             "h-8 w-8 rounded-full transition-colors",
             isCycleOngoing
-              ? "text-muted-foreground/30 opacity-40 cursor-not-allowed hover:bg-transparent"
+              ? "text-primary/70 hover:text-primary hover:bg-primary/10"
               : "text-emerald-600 bg-emerald-50 hover:bg-emerald-100 hover:text-emerald-700"
           )}
         >
@@ -394,16 +392,18 @@ function GroupCycleControl({ group, latestCycle, activeCycle }: { group: any, la
             </Badge>
             {latestCycle && (
               <span className="text-[10px] font-bold text-muted-foreground">
-                Prev: Cycle {latestCycle.cycleNumber || nextCycleNumber - 1} ({latestCycle.endDate ? `ended ${format(parseISO(latestCycle.endDate), 'dd MMM')}` : 'completed'})
+                Prev: Cycle {latestCycle.cycleNumber || nextCycleNumber - 1} ({latestCycle.endDate ? `${isCycleOngoing ? 'ends' : 'ended'} ${format(parseISO(latestCycle.endDate), 'dd MMM')}` : 'completed'})
               </span>
             )}
           </div>
           <DialogTitle className="flex items-center gap-2 text-lg font-headline font-black uppercase tracking-tight text-primary">
             <TrendingUp className="size-5 text-emerald-600" />
-            Start Cycle {nextCycleNumber}
+            Next: Cycle {nextCycleNumber}
           </DialogTitle>
           <DialogDescription className="text-xs text-muted-foreground mt-0.5">
-            Dates are pre-filled sequentially after the previous cycle.
+            {isCycleOngoing
+              ? "Preview of the upcoming cycle dates. Creation unlocks after the current cycle ends."
+              : "Dates are pre-filled sequentially after the previous cycle."}
           </DialogDescription>
         </div>
 
@@ -462,6 +462,16 @@ function GroupCycleControl({ group, latestCycle, activeCycle }: { group: any, la
               <span>{dateValidationError}</span>
             </div>
           ) : null}
+
+          {isCycleOngoing && activePeriod?.endDate && (
+            <div className="flex items-start gap-2.5 text-xs font-semibold text-amber-800 bg-amber-50 py-3 px-3.5 rounded-xl border border-amber-200">
+              <Clock className="size-4 shrink-0 mt-0.5 text-amber-600" />
+              <span>
+                Cycle {activePeriod.cycleNumber || nextCycleNumber - 1} is still active until{" "}
+                <strong>{format(parseISO(activePeriod.endDate), 'dd MMM yyyy')}</strong>. You can start Cycle {nextCycleNumber} only after it ends.
+              </span>
+            </div>
+          )}
         </div>
 
         <DialogFooter className="p-4 bg-muted/10 border-t border-border/40 flex-row gap-2">
@@ -472,12 +482,12 @@ function GroupCycleControl({ group, latestCycle, activeCycle }: { group: any, la
             disabled={isSaving}
             className="flex-1 h-11 rounded-xl font-bold text-xs uppercase tracking-wider"
           >
-            Cancel
+            Close
           </Button>
           <Button 
             onClick={handleLaunchNewCycle} 
             disabled={isSaving || Boolean(dateValidationError) || isCycleOngoing} 
-            className="flex-[2] font-black uppercase tracking-wider h-11 rounded-xl active:scale-[0.98] transition-all shadow-md bg-emerald-600 hover:bg-emerald-700 text-white"
+            className="flex-[2] font-black uppercase tracking-wider h-11 rounded-xl active:scale-[0.98] transition-all shadow-md bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-45 disabled:cursor-not-allowed"
           >
             {isSaving ? <Loader2 className="size-4 mr-2 animate-spin" /> : <CheckCircle2 className="size-4 mr-2" />}
             Start Cycle {nextCycleNumber}
