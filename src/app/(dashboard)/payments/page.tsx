@@ -362,19 +362,21 @@ export default function PaymentsPage() {
                             <DropdownMenu>
                               <DropdownMenuTrigger asChild><Button variant="ghost" size="icon" className="h-7 w-7" disabled={isActionPending}><MoreHorizontal className="size-4" /></Button></DropdownMenuTrigger>
                               <DropdownMenuContent align="end" className="w-44">
-                                <DropdownMenuItem onSelect={() => { if (!isActionPending) { setHistoryMember(p); setIsHistoryOpen(true); } }}><History className="mr-2 size-4" /> Cycle History</DropdownMenuItem>
+                                <DropdownMenuItem onSelect={() => { if (!isActionPending) { requestAnimationFrame(() => { setHistoryMember(p); setIsHistoryOpen(true); }); } }}><History className="mr-2 size-4" /> Cycle History</DropdownMenuItem>
                                 {!isCorrected && (
                                   <>
                                     <DropdownMenuSeparator />
                                     <DropdownMenuItem onSelect={() => { 
                                       if (!isActionPending) { 
-                                        setPaymentToCorrect(p); 
-                                        setCorrectionData({ 
-                                          memberId: p.memberId, 
-                                          amount: pAmt, 
-                                          type: "wrong-amount" 
-                                        }); 
-                                        setIsCorrectionOpen(true); 
+                                        requestAnimationFrame(() => {
+                                          setPaymentToCorrect(p); 
+                                          setCorrectionData({ 
+                                            memberId: p.memberId, 
+                                            amount: pAmt, 
+                                            type: "wrong-amount" 
+                                          }); 
+                                          setIsCorrectionOpen(true); 
+                                        });
                                       } 
                                     }}>
                                       <Edit3 className="mr-2 size-4 text-primary" /> Correct Payment
@@ -382,7 +384,7 @@ export default function PaymentsPage() {
                                   </>
                                 )}
                                 <DropdownMenuSeparator />
-                                <DropdownMenuItem disabled={isLocked || isActionPending} className={cn("text-destructive focus:bg-destructive/10 focus:text-destructive", (isLocked || isCorrected) && "opacity-50 pointer-events-none")} onSelect={() => { if (!isActionPending) { setPaymentToDelete(p); setIsDeletePaymentDialogOpen(true); } }}><Trash2 className="mr-2 size-4" /> Delete Record</DropdownMenuItem>
+                                <DropdownMenuItem disabled={isLocked || isActionPending} className={cn("text-destructive focus:bg-destructive/10 focus:text-destructive", (isLocked || isCorrected) && "opacity-50 pointer-events-none")} onSelect={() => { if (!isActionPending) { requestAnimationFrame(() => { setPaymentToDelete(p); setIsDeletePaymentDialogOpen(true); }); } }}><Trash2 className="mr-2 size-4" /> Delete Record</DropdownMenuItem>
                               </DropdownMenuContent>
                             </DropdownMenu>
                           </TableCell>

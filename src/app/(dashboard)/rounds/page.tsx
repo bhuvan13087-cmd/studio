@@ -1114,10 +1114,36 @@ export default function RoundsPage() {
                           <MoreVertical className="size-3.5" />
                         </Button>
                       </DropdownMenuTrigger>
-                      <DropdownMenuContent align="end">
-                        <DropdownMenuItem onSelect={() => { setChitToEdit(group); setIsEditChitDialogOpen(true); }}><Pencil className="size-4 mr-2" /> Edit Scheme</DropdownMenuItem>
-                        <DropdownMenuSeparator />
-                        <DropdownMenuItem className="text-destructive" onSelect={() => { setChitToDelete(group); setIsDeleteChitDialogOpen(true); }}><Trash2 className="size-4 mr-2" /> Delete Scheme</DropdownMenuItem>
+                      <DropdownMenuContent align="end" className="w-48 rounded-2xl p-1.5 border border-border/60 shadow-xl bg-white">
+                        <DropdownMenuItem
+                          className="rounded-xl px-2.5 py-2 cursor-pointer font-bold text-xs text-foreground/90 focus:bg-primary/5 focus:text-primary"
+                          onSelect={() => {
+                            requestAnimationFrame(() => {
+                              setChitToEdit({ ...group });
+                              setIsEditChitDialogOpen(true);
+                            });
+                          }}
+                        >
+                          <span className="h-7 w-7 rounded-lg bg-primary/10 text-primary flex items-center justify-center mr-2.5 shrink-0">
+                            <Pencil className="size-3.5" />
+                          </span>
+                          Edit Scheme
+                        </DropdownMenuItem>
+                        <DropdownMenuSeparator className="my-1 bg-border/50" />
+                        <DropdownMenuItem
+                          className="rounded-xl px-2.5 py-2 cursor-pointer font-bold text-xs text-rose-600 focus:bg-rose-50 focus:text-rose-700"
+                          onSelect={() => {
+                            requestAnimationFrame(() => {
+                              setChitToDelete(group);
+                              setIsDeleteChitDialogOpen(true);
+                            });
+                          }}
+                        >
+                          <span className="h-7 w-7 rounded-lg bg-rose-50 text-rose-600 flex items-center justify-center mr-2.5 shrink-0">
+                            <Trash2 className="size-3.5" />
+                          </span>
+                          Delete Scheme
+                        </DropdownMenuItem>
                       </DropdownMenuContent>
                     </DropdownMenu>
                   </div>
@@ -1225,40 +1251,123 @@ export default function RoundsPage() {
           </DialogContent>
         </Dialog>
 
-        <Dialog open={isAddChitDialogOpen} onOpenChange={(o) => { if(!o) document.body.style.pointerEvents = 'auto'; setIsAddChitDialogOpen(o); }}>
-          <DialogContent className="sm:max-w-[340px]" onOpenAutoFocus={(e) => e.preventDefault()} onInteractOutside={handlePopupBlur} onEscapeKeyDown={handlePopupBlur}>
-            <form onSubmit={handleAddChit}>
-              <DialogHeader><DialogTitle className="text-lg font-headline uppercase tracking-tight text-primary">New Scheme</DialogTitle></DialogHeader>
-              <div className="grid gap-4 py-4">
-                <div className="grid gap-1.5"><Label className="text-[9px] font-black uppercase text-muted-foreground">Scheme Name</Label><Input value={newChit.name} onChange={e => setNewChit({...newChit, name: e.target.value})} required className="h-10 rounded-xl text-sm font-bold" placeholder="e.g. A" /></div>
-                <div className="grid gap-1.5"><Label className="text-[9px] font-black uppercase text-muted-foreground">Amount (₹)</Label><Input type="number" value={newChit.monthlyAmount || ""} onChange={e => setNewChit({...newChit, monthlyAmount: Number(e.target.value)})} required className="h-10 rounded-xl text-sm font-bold" /></div>
-                <div className="grid gap-1.5"><Label className="text-[9px] font-black uppercase text-muted-foreground">Max Members</Label><Input type="number" value={newChit.totalMembers || ""} onChange={e => setNewChit({...newChit, totalMembers: Number(e.target.value)})} required className="h-10 rounded-xl text-sm font-bold" /></div>
-                <div className="grid gap-1.5"><Label className="text-[9px] font-black uppercase text-muted-foreground">Collection Type</Label><Select value={newChit.collectionType} onValueChange={(v) => setNewChit({...newChit, collectionType: v})}><SelectTrigger className="h-10 rounded-xl font-bold"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="Daily">Daily</SelectItem><SelectItem value="Monthly">Monthly</SelectItem></SelectContent></Select></div>
+        <Dialog open={isAddChitDialogOpen} onOpenChange={(o) => setIsAddChitDialogOpen(o)}>
+          <DialogContent className="sm:max-w-[380px] rounded-[1.5rem] p-0 overflow-hidden border-none shadow-2xl bg-white" onOpenAutoFocus={(e) => e.preventDefault()} onInteractOutside={handlePopupBlur} onEscapeKeyDown={handlePopupBlur}>
+            <form onSubmit={handleAddChit} className="flex flex-col">
+              <div className="bg-primary/5 p-4 text-center border-b border-border/40 shrink-0">
+                <DialogTitle className="flex items-center justify-center gap-2 text-base font-headline uppercase tracking-tight text-primary">
+                  <Plus className="size-4" /> New Scheme
+                </DialogTitle>
+                <DialogDescription className="text-[10px] font-bold uppercase tracking-widest text-muted-foreground/60 mt-1">
+                  Create Chit Group
+                </DialogDescription>
               </div>
-              <DialogFooter><Button type="submit" disabled={isActionPending} className="w-full h-11 font-black uppercase tracking-[0.1em] shadow-md active:scale-[0.98] transition-all">{isActionPending ? <Loader2 className="size-3 mr-2 animate-spin" /> : null}Create Scheme</Button></DialogFooter></form>
+              <div className="p-5 space-y-4 bg-white">
+                <div className="grid gap-1.5">
+                  <Label className="text-[10px] font-black uppercase tracking-wider text-muted-foreground">Scheme Name</Label>
+                  <Input value={newChit.name} onChange={e => setNewChit({...newChit, name: e.target.value})} required className="h-10 rounded-xl text-sm font-bold bg-muted/20 border-border/60" placeholder="e.g. A" />
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="grid gap-1.5">
+                    <Label className="text-[10px] font-black uppercase tracking-wider text-muted-foreground">Amount (₹)</Label>
+                    <Input type="number" value={newChit.monthlyAmount || ""} onChange={e => setNewChit({...newChit, monthlyAmount: Number(e.target.value)})} required className="h-10 rounded-xl text-sm font-bold bg-muted/20 border-border/60 tabular-nums" />
+                  </div>
+                  <div className="grid gap-1.5">
+                    <Label className="text-[10px] font-black uppercase tracking-wider text-muted-foreground">Max Members</Label>
+                    <Input type="number" value={newChit.totalMembers || ""} onChange={e => setNewChit({...newChit, totalMembers: Number(e.target.value)})} required className="h-10 rounded-xl text-sm font-bold bg-muted/20 border-border/60 tabular-nums" />
+                  </div>
+                </div>
+                <div className="grid gap-1.5">
+                  <Label className="text-[10px] font-black uppercase tracking-wider text-muted-foreground">Collection Type</Label>
+                  <Select value={newChit.collectionType} onValueChange={(v) => setNewChit({...newChit, collectionType: v})}>
+                    <SelectTrigger className="h-10 rounded-xl font-bold bg-muted/20 border-border/60"><SelectValue /></SelectTrigger>
+                    <SelectContent><SelectItem value="Daily">Daily</SelectItem><SelectItem value="Monthly">Monthly</SelectItem></SelectContent>
+                  </Select>
+                </div>
+              </div>
+              <div className="p-3 bg-muted/10 border-t border-border/40 flex gap-2 shrink-0">
+                <Button type="button" variant="outline" onClick={() => setIsAddChitDialogOpen(false)} className="h-11 rounded-xl font-bold uppercase tracking-wider text-[10px] px-4">Cancel</Button>
+                <Button type="submit" disabled={isActionPending} className="flex-1 h-11 rounded-xl font-black uppercase tracking-widest text-xs shadow-md bg-primary hover:bg-primary/90 text-white active:scale-[0.98] transition-all">
+                  {isActionPending ? <Loader2 className="size-3.5 mr-2 animate-spin" /> : null}Create Scheme
+                </Button>
+              </div>
+            </form>
           </DialogContent>
         </Dialog>
 
-        <Dialog open={isEditChitDialogOpen} onOpenChange={(o) => { if(!o) { setChitToEdit(null); document.body.style.pointerEvents = 'auto'; } setIsEditChitDialogOpen(o); }}>
-          <DialogContent className="sm:max-w-[340px]" onOpenAutoFocus={(e) => e.preventDefault()} onInteractOutside={handlePopupBlur} onEscapeKeyDown={handlePopupBlur}>
+        <Dialog open={isEditChitDialogOpen} onOpenChange={(o) => { if(!o) setChitToEdit(null); setIsEditChitDialogOpen(o); }}>
+          <DialogContent className="sm:max-w-[380px] rounded-[1.5rem] p-0 overflow-hidden border-none shadow-2xl bg-white" onOpenAutoFocus={(e) => e.preventDefault()} onInteractOutside={handlePopupBlur} onEscapeKeyDown={handlePopupBlur}>
             {chitToEdit && (
-              <form onSubmit={handleUpdateChit}>
-                <DialogHeader><DialogTitle className="text-lg font-headline uppercase tracking-tight text-primary">Edit Scheme</DialogTitle></DialogHeader>
-                <div className="grid gap-4 py-4">
-                  <div className="grid gap-1.5"><Label className="text-[9px] font-black uppercase text-muted-foreground">Scheme Name</Label><Input value={chitToEdit.name} onChange={e => setChitToEdit({...chitToEdit, name: e.target.value})} required className="h-10 rounded-xl text-sm font-bold" /></div>
-                  <div className="grid gap-1.5"><Label className="text-[9px] font-black uppercase text-muted-foreground">Amount (₹)</Label><Input type="number" value={chitToEdit.monthlyAmount || ""} onChange={e => setChitToEdit({...chitToEdit, monthlyAmount: Number(e.target.value)})} required className="h-10 rounded-xl text-sm font-bold" /></div>
-                  <div className="grid gap-1.5"><Label className="text-[9px] font-black uppercase text-muted-foreground">Max Members</Label><Input type="number" value={chitToEdit.totalMembers || ""} onChange={e => setChitToEdit({...chitToEdit, totalMembers: Number(e.target.value)})} required className="h-10 rounded-xl text-sm font-bold" /></div>
-                  <div className="grid gap-1.5"><Label className="text-[9px] font-black uppercase text-muted-foreground">Collection Type</Label><Select value={chitToEdit.collectionType} onValueChange={(v) => setChitToEdit({...chitToEdit, collectionType: v})}><SelectTrigger className="h-10 rounded-xl font-bold"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="Daily">Daily</SelectItem><SelectItem value="Monthly">Monthly</SelectItem></SelectContent></Select></div>
+              <form onSubmit={handleUpdateChit} className="flex flex-col">
+                <div className="bg-primary/5 p-4 text-center border-b border-border/40 shrink-0">
+                  <DialogTitle className="flex items-center justify-center gap-2 text-base font-headline uppercase tracking-tight text-primary">
+                    <Pencil className="size-4" /> Edit Scheme
+                  </DialogTitle>
+                  <DialogDescription className="text-[10px] font-bold uppercase tracking-widest text-muted-foreground/60 mt-1">
+                    {getDisplayName(chitToEdit.name)} Configuration
+                  </DialogDescription>
                 </div>
-                <DialogFooter><Button type="submit" disabled={isActionPending} className="w-full h-11 font-black uppercase tracking-[0.1em] shadow-md">{isActionPending ? <Loader2 className="mr-2 size-3 animate-spin" /> : null}Save Changes</Button></DialogFooter></form>
+
+                <div className="p-5 space-y-4 bg-white">
+                  <div className="grid gap-1.5">
+                    <Label className="text-[10px] font-black uppercase tracking-wider text-muted-foreground">Scheme Name</Label>
+                    <Input value={chitToEdit.name} onChange={e => setChitToEdit({...chitToEdit, name: e.target.value})} required className="h-10 rounded-xl text-sm font-bold bg-muted/20 border-border/60" />
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="grid gap-1.5">
+                      <Label className="text-[10px] font-black uppercase tracking-wider text-muted-foreground">Amount (₹)</Label>
+                      <Input type="number" value={chitToEdit.monthlyAmount || ""} onChange={e => setChitToEdit({...chitToEdit, monthlyAmount: Number(e.target.value)})} required className="h-10 rounded-xl text-sm font-bold bg-muted/20 border-border/60 tabular-nums" />
+                    </div>
+                    <div className="grid gap-1.5">
+                      <Label className="text-[10px] font-black uppercase tracking-wider text-muted-foreground">Max Members</Label>
+                      <Input type="number" value={chitToEdit.totalMembers || ""} onChange={e => setChitToEdit({...chitToEdit, totalMembers: Number(e.target.value)})} required className="h-10 rounded-xl text-sm font-bold bg-muted/20 border-border/60 tabular-nums" />
+                    </div>
+                  </div>
+                  <div className="grid gap-1.5">
+                    <Label className="text-[10px] font-black uppercase tracking-wider text-muted-foreground">Collection Type</Label>
+                    <Select value={chitToEdit.collectionType} onValueChange={(v) => setChitToEdit({...chitToEdit, collectionType: v})}>
+                      <SelectTrigger className="h-10 rounded-xl font-bold bg-muted/20 border-border/60"><SelectValue /></SelectTrigger>
+                      <SelectContent><SelectItem value="Daily">Daily</SelectItem><SelectItem value="Monthly">Monthly</SelectItem></SelectContent>
+                    </Select>
+                  </div>
+                </div>
+
+                <div className="p-3 bg-muted/10 border-t border-border/40 flex gap-2 shrink-0">
+                  <Button type="button" variant="outline" onClick={() => setIsEditChitDialogOpen(false)} className="h-11 rounded-xl font-bold uppercase tracking-wider text-[10px] px-4">Cancel</Button>
+                  <Button type="submit" disabled={isActionPending} className="flex-1 h-11 rounded-xl font-black uppercase tracking-widest text-xs shadow-md bg-primary hover:bg-primary/90 text-white active:scale-[0.98] transition-all">
+                    {isActionPending ? <Loader2 className="mr-2 size-3.5 animate-spin" /> : null}Save Changes
+                  </Button>
+                </div>
+              </form>
             )}
           </DialogContent>
         </Dialog>
 
-        <AlertDialog open={isDeleteChitDialogOpen} onOpenChange={(o) => { if(!o) { setChitToDelete(null); document.body.style.pointerEvents = 'auto'; } setIsDeleteChitDialogOpen(o); }}>
-          <AlertDialogContent className="sm:max-w-[340px]">
-            <AlertDialogHeader><AlertDialogTitle className="text-destructive text-lg font-headline uppercase">Delete Scheme?</AlertDialogTitle><AlertDialogDescription className="text-[10px] font-bold uppercase tracking-widest text-muted-foreground/60">This will remove <strong>{chitToDelete?.name}</strong> and all data.</AlertDialogDescription></AlertDialogHeader>
-            <AlertDialogFooter className="flex-col gap-2"><AlertDialogAction onClick={handleDeleteChit} disabled={isActionPending} className="bg-destructive hover:bg-destructive/90 h-11 font-black uppercase tracking-widest w-full">{isActionPending ? <Loader2 className="mr-2 size-3 animate-spin" /> : null}Delete</AlertDialogAction><AlertDialogCancel onClick={() => setIsDeleteChitDialogOpen(false)} className="h-10 font-bold uppercase text-[10px] w-full border-muted/60">Cancel</AlertDialogCancel></AlertDialogFooter>
+        <AlertDialog open={isDeleteChitDialogOpen} onOpenChange={(o) => { if(!o) setChitToDelete(null); setIsDeleteChitDialogOpen(o); }}>
+          <AlertDialogContent className="sm:max-w-[380px] rounded-[1.5rem] p-0 overflow-hidden border-none shadow-2xl bg-white">
+            <div className="flex flex-col">
+              <div className="bg-rose-50/80 p-4 text-center border-b border-rose-100">
+                <AlertDialogTitle className="flex items-center justify-center gap-2 text-base font-headline uppercase tracking-tight text-rose-600">
+                  <Trash2 className="size-4" /> Delete Scheme?
+                </AlertDialogTitle>
+                <AlertDialogDescription className="text-[10px] font-bold uppercase tracking-widest text-rose-600/70 mt-1">
+                  {chitToDelete?.name ? getDisplayName(chitToDelete.name) : 'Scheme'} Removal
+                </AlertDialogDescription>
+              </div>
+              <div className="p-5 bg-white text-center space-y-2">
+                <p className="text-xs font-semibold text-foreground/80 leading-relaxed">
+                  Are you sure you want to delete <strong className="text-rose-600">{chitToDelete?.name}</strong>? This action removes the scheme record.
+                </p>
+              </div>
+              <div className="p-3 bg-muted/10 border-t border-border/40 flex gap-2">
+                <AlertDialogCancel onClick={() => setIsDeleteChitDialogOpen(false)} className="mt-0 flex-1 h-11 rounded-xl font-bold uppercase tracking-wider text-[10px] border-border/60">
+                  Cancel
+                </AlertDialogCancel>
+                <AlertDialogAction onClick={handleDeleteChit} disabled={isActionPending} className="flex-1 h-11 rounded-xl font-black uppercase tracking-widest text-xs bg-rose-600 hover:bg-rose-700 text-white shadow-md">
+                  {isActionPending ? <Loader2 className="mr-2 size-3.5 animate-spin" /> : null}Delete
+                </AlertDialogAction>
+              </div>
+            </div>
           </AlertDialogContent>
         </AlertDialog>
       </div>

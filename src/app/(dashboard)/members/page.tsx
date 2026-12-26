@@ -216,9 +216,9 @@ export default function MembersPage() {
                         <DropdownMenu>
                           <DropdownMenuTrigger asChild><Button variant="ghost" size="icon" className="h-8 w-8"><MoreVertical className="size-4" /></Button></DropdownMenuTrigger>
                           <DropdownMenuContent align="end" className="w-44">
-                            <DropdownMenuItem onSelect={() => { setMemberToEdit({...member}); setIsEditMemberDialogOpen(true); }}><Pencil className="mr-2 size-4" /> Edit Details</DropdownMenuItem>
+                            <DropdownMenuItem onSelect={() => { requestAnimationFrame(() => { setMemberToEdit({...member}); setIsEditMemberDialogOpen(true); }); }}><Pencil className="mr-2 size-4" /> Edit Details</DropdownMenuItem>
                             <DropdownMenuSeparator />
-                            <DropdownMenuItem className="text-destructive focus:bg-destructive/10 focus:text-destructive" onSelect={() => { setMemberToDeactivate(member); setIsDeactivateMemberDialogOpen(true); }}><Ban className="mr-2 size-4" /> Deactivate</DropdownMenuItem>
+                            <DropdownMenuItem className="text-destructive focus:bg-destructive/10 focus:text-destructive" onSelect={() => { requestAnimationFrame(() => { setMemberToDeactivate(member); setIsDeactivateMemberDialogOpen(true); }); }}><Ban className="mr-2 size-4" /> Deactivate</DropdownMenuItem>
                           </DropdownMenuContent>
                         </DropdownMenu>
                       </TableCell>

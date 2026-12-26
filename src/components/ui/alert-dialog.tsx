@@ -3,10 +3,30 @@
 import * as React from "react"
 import * as AlertDialogPrimitive from "@radix-ui/react-alert-dialog"
 
-import { cn } from "@/lib/utils"
+import { cn, scheduleBodyUnlock } from "@/lib/utils"
 import { buttonVariants } from "@/components/ui/button"
 
-const AlertDialog = AlertDialogPrimitive.Root
+const AlertDialog = ({
+  open,
+  onOpenChange,
+  ...props
+}: React.ComponentPropsWithoutRef<typeof AlertDialogPrimitive.Root>) => {
+  React.useEffect(() => {
+    if (!open) return scheduleBodyUnlock()
+    return () => { scheduleBodyUnlock() }
+  }, [open])
+
+  return (
+    <AlertDialogPrimitive.Root
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) scheduleBodyUnlock()
+        onOpenChange?.(nextOpen)
+      }}
+      {...props}
+    />
+  )
+}
 
 const AlertDialogTrigger = AlertDialogPrimitive.Trigger
 

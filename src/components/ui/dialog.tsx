@@ -4,9 +4,29 @@ import * as React from "react"
 import * as DialogPrimitive from "@radix-ui/react-dialog"
 import { X } from "lucide-react"
 
-import { cn } from "@/lib/utils"
+import { cn, scheduleBodyUnlock } from "@/lib/utils"
 
-const Dialog = DialogPrimitive.Root
+const Dialog = ({
+  open,
+  onOpenChange,
+  ...props
+}: React.ComponentPropsWithoutRef<typeof DialogPrimitive.Root>) => {
+  React.useEffect(() => {
+    if (!open) return scheduleBodyUnlock()
+    return () => { scheduleBodyUnlock() }
+  }, [open])
+
+  return (
+    <DialogPrimitive.Root
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) scheduleBodyUnlock()
+        onOpenChange?.(nextOpen)
+      }}
+      {...props}
+    />
+  )
+}
 
 const DialogTrigger = DialogPrimitive.Trigger
 

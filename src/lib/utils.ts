@@ -24,3 +24,26 @@ export async function withTimeout<T>(promise: Promise<T>, timeoutMs: number = 10
     clearTimeout(timeoutId);
   }
 }
+
+/**
+ * Releases orphaned Radix modal pointer-events/scroll locks on document.body
+ * when no modal dialog remains open.
+ */
+export function scheduleBodyUnlock(): () => void {
+  if (typeof window === "undefined") return () => {};
+  const clearIfIdle = () => {
+    const hasOpenModal = document.querySelector(
+      '[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]'
+    );
+    if (!hasOpenModal) {
+      document.body.style.pointerEvents = "";
+      document.body.style.overflow = "";
+    }
+  };
+  const raf = window.requestAnimationFrame(clearIfIdle);
+  const timer = window.setTimeout(clearIfIdle, 260);
+  return () => {
+    window.cancelAnimationFrame(raf);
+    window.clearTimeout(timer);
+  };
+}
