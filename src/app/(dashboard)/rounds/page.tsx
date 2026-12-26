@@ -2,7 +2,7 @@
 "use client"
 
 import { useState, useEffect, useMemo } from "react"
-import { History, Plus, Users, ChevronLeft, Loader2, IndianRupee, UserPlus, Info, Clock, AlertCircle, CheckCircle2, LayoutDashboard, Search, RefreshCcw, TrendingUp, MoreVertical, Pencil, Trash2, User, Calendar, Wallet, CalendarDays, Edit3, Printer, X, Save, Phone, Eye } from "lucide-react"
+import { History, Plus, Users, ChevronLeft, ChevronDown, Loader2, IndianRupee, UserPlus, Info, Clock, AlertCircle, CheckCircle2, LayoutDashboard, Search, RefreshCcw, TrendingUp, MoreVertical, Pencil, Trash2, User, Calendar, Wallet, CalendarDays, Edit3, Printer, X, Save, Phone, Eye } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle, CardDescription, CardFooter } from "@/components/ui/card"
 import {
@@ -589,6 +589,7 @@ export default function RoundsPage() {
   const [isDailyAuditOpen, setIsDailyAuditOpen] = useState(false)
   const [auditDate, setAuditDate] = useState(format(new Date(), 'yyyy-MM-dd'))
   const [isAuditDatePickerOpen, setIsAuditDatePickerOpen] = useState(false)
+  const [auditModalTab, setAuditModalTab] = useState<'paid' | 'pending'>('paid')
 
   const [historyMember, setHistoryMember] = useState<any>(null)
   const [selectedMemberForPayment, setSelectedMemberForPayment] = useState<any>(null)
@@ -1422,7 +1423,7 @@ export default function RoundsPage() {
         </Card>
         <Card 
           className="shadow-sm border-l-4 border-l-emerald-500 bg-card rounded-xl h-full flex flex-col cursor-pointer hover:shadow-md hover:border-emerald-500/30 transition-all active:scale-[0.99]"
-          onClick={() => { setAuditDate(format(new Date(), 'yyyy-MM-dd')); setIsDailyAuditOpen(true); }}
+          onClick={() => { setAuditDate(format(new Date(), 'yyyy-MM-dd')); setAuditModalTab('paid'); setIsDailyAuditOpen(true); }}
         >
           <CardHeader className="p-2.5 pb-1 flex flex-row items-center justify-between min-h-[38px]">
             <CardTitle className="text-[10px] uppercase font-bold text-muted-foreground tracking-widest">Today Collection</CardTitle>
@@ -1547,35 +1548,33 @@ export default function RoundsPage() {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={isDailyAuditOpen} onOpenChange={(o) => { if(!o) document.body.style.pointerEvents = 'auto'; setIsDailyAuditOpen(o); }}>
-        <DialogContent className="sm:max-w-[620px] rounded-3xl p-0 overflow-hidden border-none shadow-2xl bg-white" onOpenAutoFocus={(e) => e.preventDefault()} onInteractOutside={handlePopupBlur} onEscapeKeyDown={handlePopupBlur}>
+      <Dialog open={isDailyAuditOpen} onOpenChange={(o) => { if (!o) setIsAuditDatePickerOpen(false); setIsDailyAuditOpen(o); }}>
+        <DialogContent className="sm:max-w-[460px] rounded-[1.5rem] p-0 overflow-hidden border-none shadow-2xl bg-white" onOpenAutoFocus={(e) => e.preventDefault()} onInteractOutside={handlePopupBlur} onEscapeKeyDown={handlePopupBlur}>
           {currentRound && (
-            <div className="flex flex-col max-h-[90vh]">
+            <div className="flex flex-col max-h-[88vh]">
               {/* Header */}
-              <div className="bg-primary/5 p-4 text-center border-b border-border/40 shrink-0">
-                <DialogTitle className="text-base font-headline uppercase tracking-tight text-primary text-center">Collection Details</DialogTitle>
-                <DialogDescription className="sr-only">Detailed collection breakdown by member for the selected date.</DialogDescription>
-                <div className="mt-3 flex flex-col items-center justify-center gap-1.5">
+              <div className="bg-primary/5 px-5 py-4 text-center border-b border-border/40 shrink-0">
+                <div className="mx-auto mb-2 h-9 w-9 rounded-xl bg-white border border-border/60 shadow-sm text-primary flex items-center justify-center">
+                  <Wallet className="size-4" />
+                </div>
+                <DialogTitle className="text-base font-headline uppercase tracking-tight text-primary text-center">
+                  Collection Details
+                </DialogTitle>
+                <DialogDescription className="text-[10px] font-bold uppercase tracking-widest text-muted-foreground/60 mt-0.5 text-center">
+                  {getDisplayName(currentRound.name)} • {String(currentRound.collectionType || 'Daily').toUpperCase()} AUDIT
+                </DialogDescription>
+
+                <div className="mt-3 flex justify-center">
                   <Popover open={isAuditDatePickerOpen} onOpenChange={setIsAuditDatePickerOpen} modal={true}>
                     <PopoverTrigger asChild>
-                      <div className="flex flex-col items-center justify-center gap-1.5 cursor-pointer">
-                        <div className="flex items-center gap-2 bg-white px-3 py-1.5 rounded-full border shadow-sm hover:bg-muted/5 transition-colors">
-                          <CalendarDays className="size-4 text-primary" />
-                          <span className="text-xs font-black text-primary uppercase tracking-wider">{isValid(parseISO(auditDate)) ? format(parseISO(auditDate), 'dd MMM yyyy') : auditDate}</span>
-                        </div>
-                        <div className="flex items-center gap-1.5 mt-1 text-[10px] text-muted-foreground font-medium">
-                          <span>Change Date:</span>
-                          <div className="relative flex items-center">
-                            <Input
-                              type="text"
-                              readOnly
-                              value={isValid(parseISO(auditDate)) ? format(parseISO(auditDate), 'dd MMM yyyy') : auditDate}
-                              className="h-6 w-28 pl-6 pr-1 font-bold text-[10px] rounded-md border-muted/40 cursor-pointer text-center bg-white"
-                            />
-                            <Calendar className="absolute left-1.5 size-3.5 text-primary pointer-events-none" />
-                          </div>
-                        </div>
-                      </div>
+                      <button
+                        type="button"
+                        className="inline-flex items-center gap-2 bg-white px-4 py-1.5 rounded-full border border-border/60 shadow-sm hover:bg-muted/30 transition-colors text-xs font-bold text-foreground whitespace-nowrap"
+                      >
+                        <CalendarDays className="size-3.5 text-primary shrink-0" />
+                        <span>{isValid(parseISO(auditDate)) ? format(parseISO(auditDate), 'dd MMM yyyy') : auditDate}</span>
+                        <ChevronDown className="size-3.5 text-muted-foreground shrink-0" />
+                      </button>
                     </PopoverTrigger>
                     <PopoverContent
                       className="w-auto p-0"
@@ -1600,73 +1599,117 @@ export default function RoundsPage() {
                 </div>
               </div>
 
-              {/* Scrollable Content: Split into two columns */}
-              <div className="p-4 grid grid-cols-1 md:grid-cols-2 gap-4 overflow-y-auto custom-scrollbar flex-1 bg-white">
-                {/* Left Section: Paid Members */}
-                <div className="flex flex-col h-full bg-emerald-50/20 rounded-2xl border border-emerald-100/50 p-3 min-h-[220px]">
-                  <h4 className="text-[10px] font-black uppercase tracking-widest text-emerald-600 flex items-center gap-1.5 mb-2 ml-1 pb-1.5 border-b border-emerald-100/30">
-                    <CheckCircle2 className="size-3.5" /> Paid Members ({auditDatePayments.length})
-                  </h4>
-                  <div className="flex-1 overflow-y-auto custom-scrollbar pr-1 max-h-[220px] space-y-1.5">
-                    {auditDatePayments.length > 0 ? (
+              {/* Body */}
+              <div className="p-4 space-y-3.5 flex-1 flex flex-col overflow-hidden bg-white">
+                {/* 2-Box KPI Strip */}
+                <div className="grid grid-cols-2 gap-3 shrink-0">
+                  <div className="rounded-2xl bg-emerald-50/70 border border-emerald-200/70 px-3.5 py-3">
+                    <p className="text-[9px] font-black uppercase tracking-widest text-emerald-700/75">Total Collection</p>
+                    <p className="text-lg font-black text-emerald-600 tabular-nums mt-0.5 leading-tight">
+                      ₹{auditDateTotalCollection.toLocaleString()}
+                    </p>
+                  </div>
+                  <div className="rounded-2xl bg-amber-50/60 border border-amber-200/70 px-3.5 py-3">
+                    <p className="text-[9px] font-black uppercase tracking-widest text-amber-700/75">Status Summary</p>
+                    <p className="text-xs sm:text-sm font-black text-foreground/90 tabular-nums mt-1 leading-tight whitespace-nowrap">
+                      {auditDatePayments.length} Paid • {auditDatePendingMembers.length} Pending
+                    </p>
+                  </div>
+                </div>
+
+                {/* Segmented Pill Tabs */}
+                <div className="grid grid-cols-2 gap-1 p-1 rounded-full bg-muted/60 border border-border/50 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setAuditModalTab('paid')}
+                    className={cn(
+                      "h-8 rounded-full text-[11px] font-black uppercase tracking-wider transition-all whitespace-nowrap",
+                      auditModalTab === 'paid'
+                        ? "bg-emerald-600 text-white shadow-sm"
+                        : "text-muted-foreground hover:text-foreground"
+                    )}
+                  >
+                    Paid Members ({auditDatePayments.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAuditModalTab('pending')}
+                    className={cn(
+                      "h-8 rounded-full text-[11px] font-black uppercase tracking-wider transition-all whitespace-nowrap",
+                      auditModalTab === 'pending'
+                        ? "bg-amber-500 text-white shadow-sm"
+                        : "text-muted-foreground hover:text-foreground"
+                    )}
+                  >
+                    Pending Members ({auditDatePendingMembers.length})
+                  </button>
+                </div>
+
+                {/* Aligned Single-Line Member Ledger */}
+                <div className="flex-1 overflow-y-auto custom-scrollbar pr-1 max-h-[260px] space-y-2">
+                  {auditModalTab === 'paid' ? (
+                    auditDatePayments.length > 0 ? (
                       auditDatePayments.map((p: any, i: number) => {
                         const pAmt = getPaymentAmount(p);
+                        const memberLabel = p.memberName || 'Unknown Member';
                         return (
-                          <div key={p.id || i} className="flex justify-between items-center bg-white p-2.5 rounded-xl border border-emerald-100/20 shadow-sm">
-                            <div className="flex flex-col">
-                              <span className="text-xs font-bold text-foreground/80">{p.memberName || 'Unknown Member'}</span>
-                              {p.method && <span className="text-[8px] font-bold text-muted-foreground/60 uppercase tracking-widest">{p.method}</span>}
+                          <div
+                            key={p.id || i}
+                            className="flex items-center justify-between gap-3 bg-white px-3.5 py-2.5 rounded-xl border border-border/60 shadow-sm"
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                              <span className="h-8 w-8 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200/70 text-[10px] font-black uppercase flex items-center justify-center shrink-0">
+                                {getInitials(memberLabel)}
+                              </span>
+                              <span className="text-xs font-bold text-foreground truncate">{memberLabel}</span>
+                              {p.method && (
+                                <span className="px-2 py-0.5 rounded-md bg-muted/60 text-[9px] font-black uppercase tracking-wider text-muted-foreground shrink-0">
+                                  {p.method}
+                                </span>
+                              )}
                             </div>
-                            <span className="text-xs font-black text-emerald-600 tabular-nums">₹{pAmt.toLocaleString()}</span>
+                            <span className="text-sm font-black text-emerald-600 tabular-nums shrink-0">
+                              ₹{pAmt.toLocaleString()}
+                            </span>
                           </div>
                         );
                       })
                     ) : (
-                      <div className="h-full flex flex-col items-center justify-center text-center p-4">
-                        <p className="text-[10px] font-bold uppercase text-muted-foreground/40 italic">No payments recorded</p>
+                      <div className="py-12 text-center">
+                        <p className="text-[11px] font-bold uppercase tracking-widest text-muted-foreground/50 italic">No payments recorded for this date</p>
                       </div>
-                    )}
-                  </div>
-                </div>
-
-                {/* Right Section: Pending Members */}
-                <div className="flex flex-col h-full bg-amber-50/20 rounded-2xl border border-amber-100/50 p-3 min-h-[220px]">
-                  <h4 className="text-[10px] font-black uppercase tracking-widest text-amber-600 flex items-center gap-1.5 mb-2 ml-1 pb-1.5 border-b border-amber-100/30">
-                    <Clock className="size-3.5" /> Pending Members ({auditDatePendingMembers.length})
-                  </h4>
-                  <div className="flex-1 overflow-y-auto custom-scrollbar pr-1 max-h-[220px] space-y-1.5">
-                    {auditDatePendingMembers.length > 0 ? (
-                      auditDatePendingMembers.map((m: any, i: number) => {
-                        return (
-                          <div key={m.id || i} className="flex justify-between items-center bg-white p-2.5 rounded-xl border border-amber-100/20 shadow-sm">
-                            <span className="text-xs font-bold text-foreground/80">{m.name || 'Unknown Member'}</span>
-                            <span className="px-2 py-0.5 rounded bg-amber-50 border border-amber-100 text-[8px] font-black text-amber-600 uppercase tracking-wider">Pending</span>
+                    )
+                  ) : auditDatePendingMembers.length > 0 ? (
+                    auditDatePendingMembers.map((m: any, i: number) => {
+                      const memberLabel = m.name || 'Unknown Member';
+                      return (
+                        <div
+                          key={m.id || i}
+                          className="flex items-center justify-between gap-3 bg-white px-3.5 py-2.5 rounded-xl border border-amber-200/70 shadow-sm"
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                            <span className="h-8 w-8 rounded-full bg-amber-50 text-amber-700 border border-amber-200/80 text-[10px] font-black uppercase flex items-center justify-center shrink-0">
+                              {getInitials(memberLabel)}
+                            </span>
+                            <span className="text-xs font-bold text-foreground truncate">{memberLabel}</span>
                           </div>
-                        );
-                      })
-                    ) : (
-                      <div className="h-full flex flex-col items-center justify-center text-center p-4">
-                        <p className="text-[10px] font-bold uppercase text-muted-foreground/40 italic">No pending members</p>
-                      </div>
-                    )}
-                  </div>
+                          <span className="px-2.5 py-1 rounded-full bg-amber-50 border border-amber-200/80 text-[9px] font-black text-amber-700 uppercase tracking-wider shrink-0">
+                            Pending
+                          </span>
+                        </div>
+                      );
+                    })
+                  ) : (
+                    <div className="py-12 text-center">
+                      <p className="text-[11px] font-bold uppercase tracking-widest text-emerald-600/70 italic">All members paid for this date</p>
+                    </div>
+                  )}
                 </div>
-              </div>
-
-              {/* Bottom: Total Collection Banner */}
-              <div className="p-4 bg-emerald-500 text-white flex items-center justify-between shadow-inner relative overflow-hidden shrink-0">
-                <div className="absolute -right-3 -bottom-3 opacity-10">
-                  <IndianRupee className="size-16 text-white" />
-                </div>
-                <span className="text-[10px] font-black uppercase tracking-widest text-emerald-100 z-10">Total Collection</span>
-                <p className="text-xl font-black text-white tabular-nums tracking-tight relative z-10">
-                  ₹{auditDateTotalCollection.toLocaleString()}
-                </p>
               </div>
 
               {/* Footer */}
               <div className="p-3 bg-muted/10 border-t border-border/40 shrink-0">
-                <Button onClick={() => setIsDailyAuditOpen(false)} className="w-full font-black uppercase tracking-widest h-10 rounded-xl shadow-sm text-xs bg-primary hover:bg-primary/90 text-white active:scale-[0.98] transition-all">
+                <Button onClick={() => setIsDailyAuditOpen(false)} className="w-full font-black uppercase tracking-widest h-11 rounded-xl shadow-md text-xs bg-primary hover:bg-primary/90 text-white active:scale-[0.98] transition-all">
                   Close Details
                 </Button>
               </div>
